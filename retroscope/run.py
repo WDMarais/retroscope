@@ -94,11 +94,29 @@ def save_run(label, cohort, config, text, argv_options, command="run", snapshots
     return run_dir
 
 
-def _flatten(record):
-    """Merge fetch.get's segmented record into the flat dict github.to_record maps.
+# ── forges: what differs per forge, looked up at call time ──────────────────
+FORGES = ("github",)
+_CREATED_KEY = {"github": "created_at"}     # metadata field holding the creation time
 
-    fetch.get returns {metadata: <PR obj>, activity: {reviews, timeline},
-    diffstat: {files}, comments: {review_comments, issue_comments}}. to_record wants
+
+def _transport(forge, owner, repo, pr, token, timeout):
+    return GitHubTransport(owner, repo, pr, token=token, timeout=timeout)
+
+
+def _to_record(forge):
+    return github.to_record
+
+
+def _search(forge, owner, repo, created, token, timeout):
+    """PR numbers created in the (from, to) date range, every state (§1f)."""
+    return search_pr_numbers(owner, repo, *created, token=token, timeout=timeout)
+
+
+def _flatten(record):
+    """Merge fetch.get's segmented record into the flat dict a backend's to_record maps.
+
+    fetch.get returns {metadata: <PR obj>, activity: {...}, diffstat: {...},
+    comments: {...}}, each segment a dict of the forge's lists. to_record wants
     those all at the top level, so spread the PR object and each segment's sub-keys.
     """
     raw = dict(record.get("metadata") or {})
@@ -110,14 +128,16 @@ def _flatten(record):
 
 
 def analyse_prs(owner, repo, pr_numbers, token=None, config=None,
-                timeout=DEFAULT_TIMEOUT_SECONDS, store=None, refresh=False, seen=None):
+                timeout=DEFAULT_TIMEOUT_SECONDS, store=None, refresh=False, seen=None,
+                forge="github"):
     """One repo's PRs → AggregateMetrics; see `analyse_cohort`."""
     return analyse_cohort({f"{owner}/{repo}": pr_numbers}, token=token, config=config,
-                          timeout=timeout, store=store, refresh=refresh, seen=seen)
+                          timeout=timeout, store=store, refresh=refresh, seen=seen,
+                          forge=forge)
 
 
 def analyse_cohort(cohort, token=None, config=None, timeout=DEFAULT_TIMEOUT_SECONDS,
-                   store=None, refresh=False, seen=None):
+                   store=None, refresh=False, seen=None, forge="github"):
     """Fetch + compute metrics for {"owner/repo": [pr, ...]} → one pooled
     AggregateMetrics. Skips fetch failures.
 
@@ -130,28 +150,29 @@ def analyse_cohort(cohort, token=None, config=None, timeout=DEFAULT_TIMEOUT_SECO
     instead of refetched (`refresh` forces a refetch); open PRs are always
     refetched, and only complete fetches are saved. The analysis is identical
     either way — the cache holds the forge's raw responses, not derived data.
-    `seen`, if given, collects (repo, pr, snapshot) for each PR analysed.
+    `seen`, if given, collects (repo, pr, snapshot) for each PR analysed. Every repo
+    in the cohort is on `forge`.
     """
     config = config or {}
     now = _now_iso()
     gathered = (item for full, prs in cohort.items()
-                for item in _gather(*full.split("/", 1), prs, token, config, timeout,
-                                    store, refresh, now))
-    return _analyse_resources(gathered, config, seen)
+                for item in _gather(forge, *full.split("/", 1), prs, token, config,
+                                    timeout, store, refresh, now))
+    return _analyse_resources(gathered, config, seen, forge)
 
 
-def _gather(owner, repo, pr_numbers, token, config, timeout, store, refresh, now):
+def _gather(forge, owner, repo, pr_numbers, token, config, timeout, store, refresh, now):
     """Yield (repo, pr, resources, snapshot) per PR — from the cache if settled, else
     the network. `snapshot` is the "now" its censored clocks resolve against (§1f)."""
     name = f"{owner}/{repo}"
     for pr in pr_numbers:
-        cached = store.load("github", owner, repo, pr) if store else None
+        cached = store.load(forge, owner, repo, pr) if store else None
         if cached is not None and is_settled(cached) and not refresh:
             # a cached payload's snapshot is when it was FETCHED, not this run (§1f)
             resources, snapshot = cached["resources"], cached["fetched_at"]
             status = "ok (cached)"
         else:
-            transport = GitHubTransport(owner, repo, pr, token=token, timeout=timeout)
+            transport = _transport(forge, owner, repo, pr, token, timeout)
             try:
                 result = fetch.get(name, pr, config=config, transport=transport)
             except (LookupError, TimeoutError) as exc:   # metadata missing/stalled → skip
@@ -161,19 +182,20 @@ def _gather(owner, repo, pr_numbers, token, config, timeout, store, refresh, now
                 print(f"  {name}#{pr}: partial — {res} failed ({err})", file=sys.stderr)
             resources, snapshot, status = result.record, now, "ok"
             if store and not result.fetch_errors:        # never freeze a gap into the cache
-                store.save("github", owner, repo, pr, resources, now)
+                store.save(forge, owner, repo, pr, resources, now)
         yield name, pr, resources, snapshot
         print(f"  {name}#{pr}: {status}", file=sys.stderr)
 
 
 def analyse_cached(owner, repo, pr_numbers=None, config=None, store=None, seen=None,
-                   created=None):
+                   created=None, forge="github"):
     """One repo, offline → AggregateMetrics; see `analyse_cached_cohort`."""
     return analyse_cached_cohort({f"{owner}/{repo}": pr_numbers}, config=config,
-                                 store=store, seen=seen, created=created)
+                                 store=store, seen=seen, created=created, forge=forge)
 
 
-def analyse_cached_cohort(cohort, config=None, store=None, seen=None, created=None):
+def analyse_cached_cohort(cohort, config=None, store=None, seen=None, created=None,
+                          forge="github"):
     """Offline: compute metrics purely from the raw-record cache → AggregateMetrics.
 
     Never touches the network. A repo mapped to None means every cached PR for it,
@@ -185,38 +207,41 @@ def analyse_cached_cohort(cohort, config=None, store=None, seen=None, created=No
     were never seen.
     """
     config = config or {}
-    return aggregate(cached_pr_metrics(cohort, config, store, seen, created), config)
+    return aggregate(cached_pr_metrics(cohort, config, store, seen, created,
+                                       forge=forge), config)
 
 
 def cached_pr_metrics(cohort, config=None, store=None, seen=None, created=None,
-                      progress=True):
+                      progress=True, forge="github"):
     """Offline: the cohort's per-PR metrics from the raw cache, not yet aggregated —
     what a slice (§7b) narrows. Same membership rules as `analyse_cached_cohort`;
     `progress` prints a line per PR (skipped ones are always reported)."""
     config = config or {}
     store = store or RawStore(_home() / "records")
     gathered = (item for full, prs in cohort.items()
-                for item in _gather_cached(*full.split("/", 1), prs, store, created, progress))
-    return _pr_metrics(gathered, config, seen)
+                for item in _gather_cached(forge, *full.split("/", 1), prs, store, created,
+                                           progress))
+    return _pr_metrics(gathered, config, seen, forge)
 
 
-def _created_in(envelope, created):
-    day = ((envelope["resources"].get("metadata") or {}).get("created_at") or "")[:10]
+def _created_in(forge, envelope, created):
+    metadata = envelope["resources"].get("metadata") or {}
+    day = (metadata.get(_CREATED_KEY[forge]) or "")[:10]
     return created[0] <= day <= created[1]          # ISO dates compare as strings
 
 
-def _gather_cached(owner, repo, pr_numbers, store, created=None, progress=True):
+def _gather_cached(forge, owner, repo, pr_numbers, store, created=None, progress=True):
     """Yield (repo, pr, resources, snapshot) from the cache only."""
     name = f"{owner}/{repo}"
     if pr_numbers is None:
-        pr_numbers = store.prs("github", owner, repo)
+        pr_numbers = store.prs(forge, owner, repo)
     for pr in pr_numbers:
-        cached = store.load("github", owner, repo, pr)
+        cached = store.load(forge, owner, repo, pr)
         if cached is None:
             print(f"  {name}#{pr}: skipped (not in the raw cache; `retroscope run` "
                   f"fetches it)", file=sys.stderr)
             continue
-        if created and not _created_in(cached, created):
+        if created and not _created_in(forge, cached, created):
             continue                                     # outside the cohort window
         yield name, pr, cached["resources"], cached["fetched_at"]
         if progress:
@@ -224,18 +249,19 @@ def _gather_cached(owner, repo, pr_numbers, store, created=None, progress=True):
                   file=sys.stderr)
 
 
-def _analyse_resources(gathered, config, seen=None):
+def _analyse_resources(gathered, config, seen=None, forge="github"):
     """Raw forge resources → metrics per PR → AggregateMetrics. No I/O."""
-    return aggregate(_pr_metrics(gathered, config, seen), config)
+    return aggregate(_pr_metrics(gathered, config, seen, forge), config)
 
 
-def _pr_metrics(gathered, config, seen=None):
+def _pr_metrics(gathered, config, seen=None, forge="github"):
     """Raw forge resources → PRMetrics per PR, each against its own snapshot. No I/O."""
+    to_record = _to_record(forge)
     metrics = []
     for name, pr, resources, snapshot in gathered:
         if seen is not None:
             seen.append((name, pr, snapshot))
-        record = github.to_record(_flatten(resources), config=config, fetched_at=snapshot)
+        record = to_record(_flatten(resources), config=config, fetched_at=snapshot)
         metrics.append(compute_pr_metrics(record, config, now=snapshot))
     return metrics
 
@@ -266,6 +292,9 @@ def main(argv=None):
     common.add_argument("repos", nargs="+", type=_repo_arg, metavar="owner/repo",
                         help="one or more repos, e.g. OCA/sale-workflow; several are "
                              "pooled into one cohort (break down with a repo lens)")
+    common.add_argument("--forge", choices=FORGES, default="github",
+                        help="where the repos live (default github); every repo in one "
+                             "run is on the same forge")
     common.add_argument("--created", type=_window_arg, default=None, metavar="FROM..TO",
                         help="cohort = PRs created in this date range, inclusive "
                              "(e.g. 2026-04-01..2026-06-30) — open, merged and "
@@ -361,7 +390,7 @@ def main(argv=None):
         parser.error(f"invalid config: {exc}")
 
     seen = []
-    options = {"config_files": args.config, "created": args.created,
+    options = {"forge": args.forge, "config_files": args.config, "created": args.created,
                "cadence_window_hours": args.cadence_window_hours,
                "identities": "named" if args.named else "coded", "tier": args.tier}
     if args.command == "run":
@@ -370,9 +399,8 @@ def main(argv=None):
         else:                   # membership gate on created_on (§1f), pinned in the manifest
             cohort = {}
             for full in args.repos:
-                cohort[full] = search_pr_numbers(*full.split("/", 1), *args.created,
-                                                 token=args.token,
-                                                 timeout=args.request_timeout)
+                cohort[full] = _search(args.forge, *full.split("/", 1), args.created,
+                                       args.token, args.request_timeout)
                 print(f"retroscope: {full}: {len(cohort[full])} PR(s) created "
                       f"{args.created[0]}..{args.created[1]}", file=sys.stderr)
         total = sum(len(v) for v in cohort.values())
@@ -380,7 +408,7 @@ def main(argv=None):
         store = None if args.no_cache else RawStore(_home() / "records")
         agg = analyse_cohort(cohort, token=args.token, config=config,
                              timeout=args.request_timeout, store=store,
-                             refresh=args.refresh, seen=seen)
+                             refresh=args.refresh, seen=seen, forge=args.forge)
         options.update(request_timeout=args.request_timeout,
                        refresh=args.refresh, no_cache=args.no_cache)
     else:
@@ -390,7 +418,7 @@ def main(argv=None):
                  if args.created else "every cached PR")
         print(f"retroscope: {', '.join(args.repos)}: {scope}, offline", file=sys.stderr)
         agg = analyse_cached_cohort(cohort, config=config, seen=seen,
-                                    created=args.created)
+                                    created=args.created, forge=args.forge)
     payload = agg.model_dump(mode="json")
     if not args.named:          # §14a: one projection for stdout, --out and --save alike
         payload = identity.code_output(payload, salt=secrets.token_hex(16))
@@ -438,7 +466,9 @@ def _serve(args, parser):
     seen = []
     print(f"retroscope: loading {sum(len(v) for v in manifest['cohort'].values())} PR(s) "
           f"from the raw cache…", file=sys.stderr)
-    prs = cached_pr_metrics(manifest["cohort"], config, seen=seen, progress=False)
+    forge = (manifest.get("options") or {}).get("forge", "github")   # older runs: github
+    prs = cached_pr_metrics(manifest["cohort"], config, seen=seen, progress=False,
+                            forge=forge)
     viewer = serve.Viewer(manifest, prs, config, [snap for _, _, snap in seen],
                           commit=_retroscope_commit())
     viewer.page(viewer.parse([]))                      # warm the whole-cohort view

@@ -184,18 +184,18 @@ def test_closed_pr_cached_in_an_older_format_is_refetched_by_run(monkeypatch, tm
     """Envelopes from before the transport kept commits/timeline whole lack the push
     and close data; a run refetches them, while analyse still reads them as they are."""
     import json as _json
-    from retroscope.rawstore import RawStore, FORMAT
+    from retroscope.rawstore import RawStore, FORMATS
     store = RawStore(tmp_path / "records")
     _analyse(monkeypatch, _FakeGitHub(_CANNED), store=store)
     path = tmp_path / "records" / "github" / "o-r" / "1.json"
     env = _json.loads(path.read_text())
-    assert env["format"] == FORMAT
+    assert env["format"] == FORMATS["github"]
     del env["format"]                                   # as written before the marker
     path.write_text(_json.dumps(env))
     fake = _FakeGitHub(_CANNED)
     _analyse(monkeypatch, fake, store=store)
     assert set(fake.calls) == {1, 3}                    # stale closed PR + the open one
-    assert store.load("github", "o", "r", 1)["format"] == FORMAT
+    assert store.load("github", "o", "r", 1)["format"] == FORMATS["github"]
 
 
 def test_partial_fetch_is_not_cached(monkeypatch, tmp_path, capsys):

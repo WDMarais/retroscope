@@ -23,10 +23,14 @@ import json
 import os
 import pathlib
 
-# 2: GitHub activity keeps /pulls/{pr}/commits and /issues/{pr}/timeline whole
-#    (committer, force-push / merge / close actors); 1 (unmarked) held them trimmed.
-# 3: GitHub activity adds the head branch's Actions `workflow_runs` (§1h pushes).
-FORMAT = 3
+# What each forge's transport keeps, versioned per forge.
+# github 2: activity keeps /pulls/{pr}/commits and /issues/{pr}/timeline whole
+#           (committer, force-push / merge / close actors); 1 (unmarked) held them trimmed.
+# github 3: activity adds the head branch's Actions `workflow_runs` (§1h pushes).
+FORMATS = {"github": 3}
+
+# Metadata state of a closed PR, per forge.
+_CLOSED = {"github": lambda state: state == "closed"}
 
 
 class RawStore:
@@ -56,7 +60,8 @@ class RawStore:
             d.mkdir(mode=0o700, exist_ok=True)
             os.chmod(d, 0o700)          # mkdir's mode is umask-filtered; enforce it
         envelope = {"forge": forge, "repo": f"{owner}/{repo}", "pr": pr,
-                    "fetched_at": fetched_at, "format": FORMAT, "resources": resources}
+                    "fetched_at": fetched_at, "format": FORMATS[forge],
+                    "resources": resources}
         tmp = path.with_suffix(".json.tmp")      # write-then-rename: never half a file
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as fh:
@@ -68,5 +73,6 @@ def is_settled(envelope):
     """A closed (merged or declined) PR's payload is reusable; an open one is not —
     its clocks are still running, so it is refetched to move the snapshot (§1f).
     Nor is one cached in an older format: it lacks data the current one keeps."""
-    return (envelope.get("format", 1) == FORMAT
-            and (envelope["resources"].get("metadata") or {}).get("state") == "closed")
+    forge = envelope.get("forge", "github")
+    state = (envelope["resources"].get("metadata") or {}).get("state")
+    return envelope.get("format", 1) == FORMATS[forge] and _CLOSED[forge](state)
