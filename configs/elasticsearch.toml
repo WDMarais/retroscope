@@ -1,0 +1,13 @@
+# Per-repo override for elastic/elasticsearch — layered OVER workspace.toml.
+# Run: retroscope run elastic/elasticsearch --prs ... \
+#         --config configs/workspace.toml --config configs/elasticsearch.toml
+
+# Automation accounts the default "bot" substring pattern misses (no "[bot]"
+# suffix, no "bot" in the name). force_bot is a case-insensitive substring match
+# baked into is_bot at ingestion (§2h), so these never arm as reviewers and drop
+# out of by_reviewer / seeder_feeder — they surface only in bot_engagement.
+#   - elasticsearchmachine : the CI / merge automation account
+#   - copilot              : GitHub's AI reviewer (org-wide; listed here in full
+#                            because list values replace rather than union)
+[bots]
+force_bot = ["elasticsearchmachine", "copilot"]

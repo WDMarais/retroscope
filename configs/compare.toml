@@ -1,0 +1,13 @@
+# Cross-project comparison — lenses that mean the same thing in any repo.
+#   retroscope run pytest-dev/pytest --created 2026-04-01..2026-06-30 --config configs/compare.toml
+#
+# No kind lens: title conventions differ per project (OCA's "[FIX]" tags don't exist
+# elsewhere), so a kind rule tuned for one repo would mislabel the rest. No release
+# cadence either: most projects don't ship on a weekly rhythm.
+
+[lenses.size]
+value = "size_band"
+
+# Pooled cohorts: break down per repo (descriptive, never a league table).
+[lenses.repo]
+value = "repo"

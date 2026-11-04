@@ -1,0 +1,12 @@
+# Workspace-level defaults — layered UNDER every per-repo override.
+# Pass first: `--config configs/workspace.toml --config configs/<repo>.toml`.
+#
+# Note the merge rule: nested tables merge, but list values are REPLACED (not
+# unioned) by a more specific file. So bot lists live in the per-repo file and
+# should be stated in full there; this workspace file holds the settings that
+# genuinely layer — here, a shared release cadence every repo inherits unless it
+# sets its own [cadence].
+
+# Weekly rhythm — enables the *_windows age fields and *_severity grading (§2g).
+[cadence]
+window_hours = 168

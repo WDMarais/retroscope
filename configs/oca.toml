@@ -1,0 +1,42 @@
+# OCA lenses (§5a) — group PRs by kind of work, target series and size.
+# Layer over the workspace defaults:
+#   retroscope analyse OCA/sale-workflow --config configs/workspace.toml --config configs/oca.toml
+#
+# Kind comes from the title tag (OCA/Odoo convention: "[18.0][FIX] module: what").
+# Tags are inconsistent in practice — "[16.0] [FIX]", "[FIX]" with no series,
+# "[Fix]" — so every pattern searches anywhere in the title, case-insensitively.
+# Order matters: first match wins, so a "[MIG]" PR that also mentions [FIX] is a
+# migration. Forge labels are deliberately not a lens input (§5a): on OCA they
+# mostly record review state ("approved", "ready to merge", "merged 🎉").
+
+[lenses.kind]
+rules = [
+  { label = "migration",    title = '(?i)\[MIG\d*\]' },            # also [MIG19]
+  { label = "backport",     title = '(?i)\[(BKP|BACKPORT)\]' },
+  { label = "forward_port", title = '(?i)\[(FW|FWD|FWP)\]' },
+  { label = "new_module",   title = '(?i)\[ADD\]' },
+  { label = "fix",          title = '(?i)\[FIX[\]+]' },            # also [FIX+REF]
+  { label = "improvement",  title = '(?i)\[(IMP|PERF|FEAT)\]' },
+  # [RFC] on OCA is used loosely (refactor / "request for comments") — grouped
+  # with refactors; split it out if it turns out to mean something else.
+  { label = "refactor",     title = '(?i)\[(REF|RFC)\]' },
+  { label = "removal",      title = '(?i)\[(REM|DEL)\]' },
+  { label = "maintenance",  title = '(?i)\[(UPD|DOC|I18N|CLA|MOV|REV|CHG)\]' },
+  { label = "bot",          author_is_bot = true },
+  # Fallbacks for titles with no tag at all ("19.0 mig sale_x", "Migration to 19.0",
+  # "porting x from v10", copier's "Updated from template"). They sit after every tag
+  # rule, so a tagged title that merely mentions migrating keeps its tag's kind.
+  { label = "migration",    title = '(?i)\b(mig|migrat(e|ed|ion)|porting)\b' },
+  { label = "maintenance",  title = '(?i)\bfrom template\b' },
+]
+default = "untagged"
+
+[lenses.series]
+value = "target_branch"
+
+[lenses.size]
+value = "size_band"
+
+# Pooled multi-repo cohorts: break down per repo (descriptive, never a league table).
+[lenses.repo]
+value = "repo"

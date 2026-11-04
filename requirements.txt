@@ -1,0 +1,9 @@
+# retroscope runtime deps (tech-rec: Pydantic record + numpy/scipy stats).
+# Tests: .venv/bin/python -m pytest tests/spec
+pydantic>=2
+numpy
+scipy
+lifelines
+starlette
+uvicorn
+pytest
