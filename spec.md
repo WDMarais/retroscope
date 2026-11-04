@@ -1576,6 +1576,78 @@ comment on auth.py, GitHub PR
 
 `--require` configurable in project config to avoid repeating on every call.
 
+### 12a. `since`: events at or after T (contract only; built with its first consumer)
+
+A fetch can be narrowed to one PR's events at or after an instant T. It serves
+event-level views that ask "what happened since Tuesday" (review bunching by weekday,
+the tier-2 self view), where refetching every PR's whole history is the cost. It is a
+transport contract, the same on every forge; nothing below is built until a consumer
+needs it.
+
+**Contract:**
+- **Input:** T is a timezone-aware instant. A naive or unparseable T is refused before
+  any request.
+- **Metadata stays whole.** The PR object (author, state, reviewers, created time) is
+  fetched in full; only event lists are narrowed.
+- **Event lists keep rows dated at or after T**, compared as instants. A row dated
+  exactly T is kept. Every dated list is narrowed: activity, commits, comments, and
+  forge timelines alike.
+- **Undated rows are kept.** A row the forge gives no date is never dropped, since
+  dropping it could lose an event inside the window.
+- **Diffstat is whole or absent.** It is a state, not an event list; a `since` fetch
+  may skip it, and says so in `fetch_errors` like any missing resource (§12).
+- **The result is marked partial**: the envelope carries `since: T`. Nothing reads a
+  narrowed payload as the PR's whole history.
+- **Never cached.** The raw cache (§11) refuses to save a narrowed payload. A settled
+  PR's cached whole payload may answer a `since` request by filtering it; an open PR is
+  fetched, as in any run.
+- **Never fed to per-PR metrics.** Latency buckets, rounds, shapes and windows (§2-§4)
+  need the whole history; computing them from a narrowed record is a hard failure, as
+  for a record missing `comments` (§12). Consumers count events; they don't time PRs.
+- **PR selection is not part of the contract.** Which PRs to ask about (updated since
+  T, a named list) is the consumer's choice.
+
+**Equivalence is the test of every implementation:** for any T, a `since` fetch equals
+the whole fetch filtered by the rules above. A forge may fetch less to get there:
+- **Bitbucket:** `/activity` and `/commits` have been observed newest-first, so paging
+  can stop at the first page whose oldest dated row is before T (that page is still
+  filtered). The early stop is allowed only while equivalence holds on recorded
+  payloads; the forge does not document the order.
+- **Elsewhere**, or for any list without a known order: fetch whole, then filter.
+
+```
+# narrowed to the window, metadata whole
+since 2026-11-03T00:00:00Z, PR with activity rows dated 11-04, 11-03T11:01, 11-02
+  -> metadata in full; activity [11-04, 11-03T11:01]; envelope since: "2026-11-03T00:00:00Z"
+
+# boundary row kept
+row dated exactly 2026-11-03T00:00:00Z  -> kept
+
+# instants, not wall clock
+since 2026-11-03T00:00:00+02:00; row dated 2026-11-02T23:00:00Z  -> kept (= 01:00 +02:00)
+
+# undated row kept
+commit row with no date  -> kept
+
+# naive T refused
+since 2026-11-03T00:00:00  -> error "since needs a timezone"; nothing fetched
+
+# never cached
+since fetch of a closed PR  -> returned, not written to the raw cache;
+  the next whole fetch is a normal fetch
+
+# cache answers by filtering
+closed PR already cached whole; since T  -> no request; cached payload filtered, marked since: T
+
+# metrics refuse
+compute metrics on a since-marked record  -> error "record narrowed to since T; per-PR
+  metrics need the whole history"; nothing written
+
+# Bitbucket early stop matches fetch-then-filter
+activity pages [11-04, 11-03], [11-02, 10-28], [10-21, ...]; since 2026-11-03T00:00:00Z
+  -> pages 1-2 requested, page 3 not; result equals the whole fetch filtered
+```
+
 ## 13. PR discovery (`find`)
 
 Locates PRs across repos associated with a ticket slug via branch naming convention.
