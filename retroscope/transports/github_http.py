@@ -27,6 +27,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from retroscope.transports.errors import ForgeError
+
 _API = "https://api.github.com"
 _MAX_PAGES = 20          # bound pagination (up to 20*100 = 2000 items/resource)
 _PER_PAGE = 100
@@ -115,17 +117,17 @@ class GitHubTransport:
             if exc.code in (401, 403):
                 remaining = exc.headers.get("X-RateLimit-Remaining")
                 if remaining == "0":
-                    raise RuntimeError(
+                    raise ForgeError(
                         f"GitHub rate limit hit for {url} — set GITHUB_TOKEN (or --token) "
                         f"to raise the limit to 5000/hr") from exc
-                raise RuntimeError(
+                raise ForgeError(
                     f"GitHub {exc.code} for {url} — auth/permission problem; check the "
                     f"token scope") from exc
-            raise RuntimeError(f"GitHub {exc.code} for {url}: {exc.reason}") from exc
+            raise ForgeError(f"GitHub {exc.code} for {url}: {exc.reason}") from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):   # stalled on connect/send
                 raise _timed_out(url, self.timeout) from exc
-            raise RuntimeError(f"network error reaching {url}: {exc.reason}") from exc
+            raise ForgeError(f"network error reaching {url}: {exc.reason}") from exc
 
     def _get(self, path):
         body, _ = self._request(_API + path)
@@ -170,12 +172,12 @@ def search_pr_numbers(owner, repo, created_from, created_to, token=None,
     while url:
         body, headers = client._request(url)
         if body.get("total_count", 0) > _SEARCH_CAP:
-            raise RuntimeError(
+            raise ForgeError(
                 f"{owner}/{repo}: {body['total_count']} PRs created "
                 f"{created_from}..{created_to} — over GitHub's search cap of "
                 f"{_SEARCH_CAP}; narrow the window")
         if body.get("incomplete_results"):
-            raise RuntimeError(
+            raise ForgeError(
                 f"{owner}/{repo}: GitHub returned incomplete search results "
                 f"(it timed out server-side); rerun")
         numbers.extend(item["number"] for item in body.get("items", []))

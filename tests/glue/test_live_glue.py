@@ -13,6 +13,7 @@ import pytest
 from retroscope import run
 from retroscope.configfile import deep_merge, load_config_files
 from retroscope.transports import github_http
+from retroscope.transports.errors import ForgeError
 from retroscope.transports.github_http import GitHubTransport
 
 pytestmark = pytest.mark.glue
@@ -42,7 +43,16 @@ def test_stalled_request_raises_timeout_naming_the_fix(monkeypatch, stall):
 def test_other_network_error_is_not_a_timeout(monkeypatch):
     monkeypatch.setattr(github_http.urllib.request, "urlopen",
                         _urlopen_raising(urllib.error.URLError("name resolution failed")))
-    with pytest.raises(RuntimeError):
+    with pytest.raises(ForgeError):
+        GitHubTransport("o", "r", 1, token="t").fetch("metadata")
+
+
+@pytest.mark.parametrize("code, headers", [(401, {}), (403, {"X-RateLimit-Remaining": "0"}),
+                                           (500, {})])
+def test_http_errors_are_forge_errors(monkeypatch, code, headers):
+    err = urllib.error.HTTPError("u", code, "x", headers, None)
+    monkeypatch.setattr(github_http.urllib.request, "urlopen", _urlopen_raising(err))
+    with pytest.raises(ForgeError):
         GitHubTransport("o", "r", 1, token="t").fetch("metadata")
 
 
@@ -70,6 +80,44 @@ def test_runner_aborts_on_rate_limit_rather_than_skipping_every_pr(monkeypatch):
                         _transport_failing_with(RuntimeError("GitHub rate limit hit")))
     with pytest.raises(RuntimeError, match="rate limit"):
         run.analyse_prs("o", "r", [1, 2])
+
+
+def test_cli_abort_is_one_line_not_a_traceback(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RETROSCOPE_HOME", str(tmp_path))
+    monkeypatch.setattr(run, "GitHubTransport",
+                        _transport_failing_with(ForgeError("GitHub rate limit hit")))
+    assert run.main(["run", "o/r", "--prs", "1,2"]) == 1
+    err = capsys.readouterr().err
+    assert "retroscope: aborted: GitHub rate limit hit" in err
+    assert "rerun to continue" in err                 # complete PRs were cached
+    assert "Traceback" not in err
+
+
+def test_cli_abort_without_cache_does_not_promise_one(monkeypatch, capsys):
+    monkeypatch.setattr(run, "GitHubTransport",
+                        _transport_failing_with(ForgeError("GitHub rate limit hit")))
+    assert run.main(["run", "o/r", "--prs", "1", "--no-cache"]) == 1
+    assert "rerun to continue" not in capsys.readouterr().err
+
+
+def test_cli_search_refusal_is_one_line(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("RETROSCOPE_HOME", str(tmp_path))
+
+    def search(*a, **k):
+        raise ForgeError("o/r: 1001 PRs created; narrow the window")
+    monkeypatch.setattr(run, "search_pr_numbers", search)
+    assert run.main(["run", "o/r", "--created", "2026-01-01..2026-12-31"]) == 1
+    assert "aborted: o/r: 1001 PRs created; narrow the window" in capsys.readouterr().err
+
+
+def test_cli_lets_a_bug_raise(monkeypatch, tmp_path):
+    """Only forge errors become one-liners: a plain RuntimeError (or a subclass
+    like NotImplementedError) is a bug and keeps its traceback."""
+    monkeypatch.setenv("RETROSCOPE_HOME", str(tmp_path))
+    monkeypatch.setattr(run, "GitHubTransport",
+                        _transport_failing_with(NotImplementedError("bug")))
+    with pytest.raises(NotImplementedError):
+        run.main(["run", "o/r", "--prs", "1"])
 
 
 # ── TOML config loading ────────────────────────────────────────────────────
@@ -408,7 +456,7 @@ def test_search_paginates_and_returns_sorted_unique_numbers(monkeypatch):
 def test_search_refuses_rather_than_truncating_the_cohort(monkeypatch, page, match):
     from retroscope.transports import github_http
     monkeypatch.setattr(github_http.GitHubTransport, "_request", _search_pages([page]))
-    with pytest.raises(RuntimeError, match=match):
+    with pytest.raises(ForgeError, match=match):
         github_http.search_pr_numbers("o", "r", "2026-04-01", "2026-06-30")
 
 

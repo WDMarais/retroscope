@@ -17,6 +17,7 @@ import pytest
 from retroscope import run
 from retroscope.rawstore import RawStore
 from retroscope.transports import bitbucket_http
+from retroscope.transports.errors import ForgeError
 from retroscope.transports.bitbucket_http import BitbucketTransport
 
 pytestmark = pytest.mark.glue
@@ -139,10 +140,10 @@ def _http_error(code):
 
 @pytest.mark.parametrize("code, exc_type, words", [
     (404, LookupError, "not found"),
-    (429, RuntimeError, "rate limit"),
-    (401, RuntimeError, "BITBUCKET_TOKEN"),
-    (403, RuntimeError, "BITBUCKET_TOKEN"),
-    (500, RuntimeError, "500"),
+    (429, ForgeError, "rate limit"),
+    (401, ForgeError, "BITBUCKET_TOKEN"),
+    (403, ForgeError, "BITBUCKET_TOKEN"),
+    (500, ForgeError, "500"),
 ])
 def test_http_errors_name_the_fix(monkeypatch, code, exc_type, words):
     _urlopen_raising(monkeypatch, _http_error(code))
@@ -176,6 +177,14 @@ def test_search_asks_for_every_state_in_the_inclusive_range(monkeypatch):
     assert 'created_on < 2026-07-01T00:00:00' in q          # TO is inclusive
     for state in ("OPEN", "MERGED", "DECLINED", "SUPERSEDED"):
         assert f'state = "{state}"' in q
+
+
+def test_search_refuses_rather_than_truncating(monkeypatch):
+    nxt = f"{API}/pullrequests?page=2"
+    monkeypatch.setattr(bitbucket_http, "_MAX_PAGES", 2)
+    _serve(monkeypatch, {f"{API}/pullrequests": [{"values": [{"id": 1}], "next": nxt}] * 3})
+    with pytest.raises(ForgeError, match="narrow the window"):
+        bitbucket_http.search_pr_numbers("ws", "r", "2026-04-01", "2026-06-30")
 
 
 # ── runner: --forge bitbucket ──────────────────────────────────────────────

@@ -43,6 +43,7 @@ from retroscope.rawstore import RawStore, is_settled
 from retroscope.transports.github_http import (DEFAULT_TIMEOUT_SECONDS, GitHubTransport,
                                                search_pr_numbers)
 from retroscope.transports.bitbucket_http import BitbucketTransport
+from retroscope.transports.errors import ForgeError
 from retroscope.transports.bitbucket_http import \
     search_pr_numbers as search_bitbucket_pr_numbers
 
@@ -149,7 +150,7 @@ def analyse_cohort(cohort, token=None, config=None, timeout=DEFAULT_TIMEOUT_SECO
     AggregateMetrics. Skips fetch failures.
 
     A PR whose metadata is missing (LookupError) or stalls (TimeoutError) is skipped
-    and reported. Any other transport RuntimeError — rate limit, auth — propagates:
+    and reported. A transport ForgeError (rate limit, auth) propagates:
     it would fail every remaining PR too, and skipping them all would quietly shrink
     the cohort instead of stopping the run.
 
@@ -404,21 +405,13 @@ def main(argv=None):
                "cadence_window_hours": args.cadence_window_hours,
                "identities": "named" if args.named else "coded", "tier": args.tier}
     if args.command == "run":
-        if pr_numbers is not None:
-            cohort = {args.repos[0]: pr_numbers}
-        else:                   # membership gate on created_on (§1f), pinned in the manifest
-            cohort = {}
-            for full in args.repos:
-                cohort[full] = _search(args.forge, *full.split("/", 1), args.created,
-                                       args.token, args.request_timeout)
-                print(f"retroscope: {full}: {len(cohort[full])} PR(s) created "
-                      f"{args.created[0]}..{args.created[1]}", file=sys.stderr)
-        total = sum(len(v) for v in cohort.values())
-        print(f"retroscope: {total} PR(s) across {len(cohort)} repo(s)", file=sys.stderr)
-        store = None if args.no_cache else RawStore(_home() / "records")
-        agg = analyse_cohort(cohort, token=args.token, config=config,
-                             timeout=args.request_timeout, store=store,
-                             refresh=args.refresh, seen=seen, forge=args.forge)
+        try:
+            cohort, agg = _run_fetch(args, pr_numbers, config, seen)
+        except ForgeError as exc:   # rate limit, auth, refused search: the user's fix
+            hint = "" if args.no_cache else (
+                "; PRs fetched in full before this are cached, rerun to continue")
+            print(f"retroscope: aborted: {exc}{hint}", file=sys.stderr)
+            return 1
         options.update(request_timeout=args.request_timeout,
                        refresh=args.refresh, no_cache=args.no_cache)
     else:
@@ -451,6 +444,27 @@ def main(argv=None):
                            command=args.command, snapshots=[snap for *_, snap in seen])
         print(f"saved run to {run_dir}", file=sys.stderr)
     return 0
+
+
+def _run_fetch(args, pr_numbers, config, seen):
+    """`run`'s network half: resolve the cohort (named PRs, or the created-range
+    search) and fetch + analyse it. Returns (cohort, aggregate)."""
+    if pr_numbers is not None:
+        cohort = {args.repos[0]: pr_numbers}
+    else:                       # membership gate on created_on (§1f), pinned in the manifest
+        cohort = {}
+        for full in args.repos:
+            cohort[full] = _search(args.forge, *full.split("/", 1), args.created,
+                                   args.token, args.request_timeout)
+            print(f"retroscope: {full}: {len(cohort[full])} PR(s) created "
+                  f"{args.created[0]}..{args.created[1]}", file=sys.stderr)
+    total = sum(len(v) for v in cohort.values())
+    print(f"retroscope: {total} PR(s) across {len(cohort)} repo(s)", file=sys.stderr)
+    store = None if args.no_cache else RawStore(_home() / "records")
+    agg = analyse_cohort(cohort, token=args.token, config=config,
+                         timeout=args.request_timeout, store=store,
+                         refresh=args.refresh, seen=seen, forge=args.forge)
+    return cohort, agg
 
 
 def _render(args, parser):

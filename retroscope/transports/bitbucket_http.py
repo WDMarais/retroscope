@@ -30,6 +30,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from retroscope.transports.errors import ForgeError
+
 _API = "https://api.bitbucket.org/2.0/repositories"
 _MAX_PAGES = 40          # bound pagination (up to 40*50 = 2000 items/resource)
 _PAGELEN = 50
@@ -93,18 +95,18 @@ class BitbucketTransport:
                     f"Bitbucket 404 for {url}: PR or repo not found "
                     f"(check workspace/repo/pr)")
             if exc.code == 429:
-                raise RuntimeError(
+                raise ForgeError(
                     f"Bitbucket rate limit hit for {url}; wait and rerun, or set "
                     f"BITBUCKET_TOKEN for a higher limit") from exc
             if exc.code in (401, 403):
-                raise RuntimeError(
+                raise ForgeError(
                     f"Bitbucket {exc.code} for {url}: auth/permission problem; check "
                     f"BITBUCKET_TOKEN (and BITBUCKET_EMAIL for an API token)") from exc
-            raise RuntimeError(f"Bitbucket {exc.code} for {url}: {exc.reason}") from exc
+            raise ForgeError(f"Bitbucket {exc.code} for {url}: {exc.reason}") from exc
         except urllib.error.URLError as exc:
             if isinstance(exc.reason, TimeoutError):   # stalled on connect/send
                 raise _timed_out(url, self.timeout) from exc
-            raise RuntimeError(f"network error reaching {url}: {exc.reason}") from exc
+            raise ForgeError(f"network error reaching {url}: {exc.reason}") from exc
 
     def _get_all(self, url, params=None, strict=False):
         """Every page's `values`, following the body's `next` link (which carries
@@ -120,7 +122,7 @@ class BitbucketTransport:
             if not url:
                 return items
         if strict:
-            raise RuntimeError(
+            raise ForgeError(
                 f"more than {_MAX_PAGES * _PAGELEN} results for {url.split('?')[0]}; "
                 f"narrow the window")
         return items
