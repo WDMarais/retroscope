@@ -27,10 +27,12 @@ import pathlib
 # github 2: activity keeps /pulls/{pr}/commits and /issues/{pr}/timeline whole
 #           (committer, force-push / merge / close actors); 1 (unmarked) held them trimmed.
 # github 3: activity adds the head branch's Actions `workflow_runs` (§1h pushes).
-FORMATS = {"github": 3}
+# bitbucket 1: PR object; activity + commits, comments, diffstat lists (§1i).
+FORMATS = {"github": 3, "bitbucket": 1}
 
 # Metadata state of a closed PR, per forge.
-_CLOSED = {"github": lambda state: state == "closed"}
+_CLOSED = {"github": lambda state: state == "closed",
+           "bitbucket": lambda state: state in ("MERGED", "DECLINED", "SUPERSEDED")}
 
 
 class RawStore:

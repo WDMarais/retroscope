@@ -1,11 +1,12 @@
-"""retroscope runner — point it at a real GitHub repo + PR numbers, get a report.
+"""retroscope runner — point it at a real repo + PR numbers, get a report.
 
     retroscope run psf/requests --prs 6432,6410 --out report.json
     retroscope run OCA/sale-workflow OCA/purchase-workflow --created 2026-04-01..2026-06-30
+    retroscope run atlassian/some-repo --forge bitbucket --prs 239
     retroscope analyse psf/requests          # offline: every cached PR, no network
 
-Wires the live GitHub transport through the already-tested pipeline seams:
-    fetch.get(transport) -> _flatten -> github.to_record -> compute_pr_metrics
+Wires the forge's live transport through the already-tested pipeline seams:
+    fetch.get(transport) -> _flatten -> <forge>.to_record -> compute_pr_metrics
     -> aggregate -> AggregateMetrics.model_dump(mode="json")
 
 This is the integration glue BELOW the spec test boundary (the seams it composes
@@ -34,13 +35,16 @@ import uvicorn
 
 from retroscope import fetch, identity, render, serve, tiers
 from retroscope.aggregate import aggregate
-from retroscope.backends import github
+from retroscope.backends import bitbucket, github
 from retroscope.config import load_config
 from retroscope.configfile import load_config_files
 from retroscope.metrics import compute_pr_metrics
 from retroscope.rawstore import RawStore, is_settled
 from retroscope.transports.github_http import (DEFAULT_TIMEOUT_SECONDS, GitHubTransport,
                                                search_pr_numbers)
+from retroscope.transports.bitbucket_http import BitbucketTransport
+from retroscope.transports.bitbucket_http import \
+    search_pr_numbers as search_bitbucket_pr_numbers
 
 
 def _now_iso():
@@ -95,21 +99,24 @@ def save_run(label, cohort, config, text, argv_options, command="run", snapshots
 
 
 # ── forges: what differs per forge, looked up at call time ──────────────────
-FORGES = ("github",)
-_CREATED_KEY = {"github": "created_at"}     # metadata field holding the creation time
+FORGES = ("github", "bitbucket")
+# metadata field holding the creation time
+_CREATED_KEY = {"github": "created_at", "bitbucket": "created_on"}
 
 
 def _transport(forge, owner, repo, pr, token, timeout):
-    return GitHubTransport(owner, repo, pr, token=token, timeout=timeout)
+    cls = BitbucketTransport if forge == "bitbucket" else GitHubTransport
+    return cls(owner, repo, pr, token=token, timeout=timeout)
 
 
 def _to_record(forge):
-    return github.to_record
+    return bitbucket.to_record if forge == "bitbucket" else github.to_record
 
 
 def _search(forge, owner, repo, created, token, timeout):
     """PR numbers created in the (from, to) date range, every state (§1f)."""
-    return search_pr_numbers(owner, repo, *created, token=token, timeout=timeout)
+    search = search_bitbucket_pr_numbers if forge == "bitbucket" else search_pr_numbers
+    return search(owner, repo, *created, token=token, timeout=timeout)
 
 
 def _flatten(record):
@@ -323,12 +330,15 @@ def main(argv=None):
                              "Overlays [cadence].window_hours from any --config file")
 
     run = sub.add_parser("run", parents=[common],
-                         help="fetch PRs from GitHub (reusing the raw cache) and analyse them")
+                         help="fetch PRs from the forge (reusing the raw cache) and "
+                              "analyse them")
     run.add_argument("--prs", default=None,
                      help="comma-separated PR numbers, e.g. 6432,6410 (one repo only; "
                           "else give --created)")
     run.add_argument("--token", default=None,
-                     help="GitHub token (else $GITHUB_TOKEN); raises rate limit to 5000/hr")
+                     help="forge token (else $GITHUB_TOKEN / $BITBUCKET_TOKEN); raises "
+                          "the rate limit. A Bitbucket API token also needs "
+                          "$BITBUCKET_EMAIL")
     run.add_argument("--refresh", action="store_true",
                      help="refetch every PR, including closed ones already in the raw "
                           "cache (~/.retroscope/records; open PRs are always refetched)")
@@ -336,7 +346,7 @@ def main(argv=None):
                      help="neither read nor write the raw-record cache")
     run.add_argument("--request-timeout", type=float, default=DEFAULT_TIMEOUT_SECONDS,
                      metavar="SECONDS",
-                     help=f"per-request GitHub timeout (default {DEFAULT_TIMEOUT_SECONDS:g}s); "
+                     help=f"per-request forge timeout (default {DEFAULT_TIMEOUT_SECONDS:g}s); "
                           "a PR whose fetch stalls past it is skipped and reported")
 
     offline = sub.add_parser("analyse", parents=[common],
