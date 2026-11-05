@@ -1598,9 +1598,12 @@ needs it.
   may skip it, and says so in `fetch_errors` like any missing resource (§12).
 - **The result is marked partial**: the envelope carries `since: T`. Nothing reads a
   narrowed payload as the PR's whole history.
-- **Never cached.** The raw cache (§11) refuses to save a narrowed payload. A settled
-  PR's cached whole payload may answer a `since` request by filtering it; an open PR is
-  fetched, as in any run.
+- **Never saved as a PR's record.** The raw cache (§11) treats a settled PR's file as
+  its whole history and reuses it without refetching, so it refuses a narrowed payload:
+  saved there, it would silently feed a gap to every later run. A settled PR's cached
+  whole payload may answer a `since` request by filtering it, and a consumer may fetch
+  a settled PR whole (and cache it) instead of narrowed; an open PR is fetched, as in
+  any run.
 - **Never fed to per-PR metrics.** Latency buckets, rounds, shapes and windows (§2-§4)
   need the whole history; computing them from a narrowed record is a hard failure, as
   for a record missing `comments` (§12). Consumers count events; they don't time PRs.
@@ -1632,7 +1635,7 @@ commit row with no date  -> kept
 # naive T refused
 since 2026-11-03T00:00:00  -> error "since needs a timezone"; nothing fetched
 
-# never cached
+# never saved as a PR's record
 since fetch of a closed PR  -> returned, not written to the raw cache;
   the next whole fetch is a normal fetch
 
@@ -1820,6 +1823,486 @@ User-defined rules follow same `{ code, condition, message, check }` shape.
 
 ---
 
+## 17. Review bunching (cadence-adjacent)
+
+Does review engagement pile up on particular weekdays, and before a release day?
+Purpose: a report people read as a reason to investigate further. It is not a
+judgment of anyone; no output ranks or names reviewers as better or worse.
+
+No warnings in the MVP. Everything is surfaced as report content, laid out to be
+salient. If warnings come later, they flag stuck states (for example review requests
+on someone's name with no action for more than 3 days, board item
+`stale-review-requests`), never an unusual amount or volume of activity.
+
+Settled (board item `review-bunching-metric`):
+- Content-blind: reads counts, timestamps and character lengths, never what a
+  comment says. A content-aware classifier (keyword or LLM) is a later option, not MVP.
+- MVP measures (a starting set, extensible):
+  - share of reviewer comments and approvals by weekday
+  - weekday of each PR's first reviewer engagement
+  - the author's own comments by weekday, as the control
+- Content-free effort signals in the MVP, because raw counts can't tell a skim from a
+  detailed debugging thread: comment character length, thread depth, author pushes
+  after a review round, and whether a burst sits on one PR or spreads across many.
+- Reference data: rust-lang/rust-analyzer (Monday releases) and astral-sh/ruff
+  (Thursday releases), as a pair.
+
+### 17a. Comment length
+
+Length is the comment's whole body in characters, quoted text and code blocks
+included: pasting a chunk instead of linking to it is a choice, so it carries weight.
+Each comment gets a neutral band label; the thresholds are config, defaults 50 and 5000.
+
+```
+comment body of 12 chars ("LGTM, thanks")
+  → length 12, band "sparse"                  # < 50
+
+comment body of 800 chars
+  → length 800, band "standard"               # 50 <= length <= 5000
+
+comment of 300 chars of prose + a 4000-char pasted stack trace
+  → length 4300, band "standard"              # code block counts
+
+reply quoting 2000 chars of the previous comment, plus 40 chars of its own
+  → length 2040, band "standard"              # quote counts too
+
+comment body of 6200 chars
+  → length 6200, band "verbose"               # > 5000
+
+config bands: {sparse_below: 100, verbose_above: 2000}, comment of 1500 chars
+  → band "standard"                           # thresholds are config
+
+report, per weekday
+  → { comments, length_median, length_q1, length_q3,
+      bands: {sparse: share, standard: share, verbose: share} }
+                                              # shares, never a per-person score
+```
+
+Band names are descriptive, never "good"/"bad"/"lazy"; "standard" is the middle
+band, not a target.
+
+### 17b. Release day
+
+The weekday trends are the core output and need no release day. A release day is an
+optional overlay, from config only in the MVP; it is never inferred from merge or
+review activity (that would be circular). Reading forge releases/tags is a later
+option (it needs per-forge shapes, a rule for prereleases and nightlies, and slip
+handling).
+
+```
+no release_day configured
+  → weekday trends only; no release-relative view; release_day_source: none
+                                              # not an error, not a warning
+
+config release_day: thursday
+  → weekday trends, plus the same counts relabelled relative to release
+    (R-3 Mon, R-2 Tue, R-1 Wed, R0 Thu, R+1 Fri, ...); release_day_source: config
+
+config release_day: thursday, but the team actually shipped on a Friday some weeks
+  → counted against Thursday regardless          # config is taken as given;
+                                                  # source says "config", not "observed"
+
+config release_day: "thu" / "thurs" / "Thursday"
+  → all read as thursday                        # full name, 3-letter, common short
+                                                  # forms; case-insensitive
+
+config release_day: "funday"
+  → refused before any fetch, naming the valid weekday names
+```
+
+### 17c. Which day an event falls on
+
+An event's weekday is its timestamp in one project timezone: config `timezone`
+(IANA name), default UTC. Forges don't expose a person's own timezone, so no
+per-person reading. The output names the timezone, so a reader knows a "Thursday"
+peak may be a far-from-UTC reviewer's Wednesday evening. Over two weeks or more the
+boundary smear tends to average out; the report shows how many of each weekday the
+window held, so a short window is visible on its face.
+
+```
+no timezone configured, comment at 2026-10-15T02:00:00Z (a Thursday in UTC)
+  → weekday thu; output timezone: "UTC"
+
+config timezone: Africa/Johannesburg, same comment
+  → 04:00 local, weekday thu
+
+config timezone: America/Los_Angeles, same comment
+  → 19:00 Wednesday local, weekday wed          # the day boundary moves with the zone
+
+config timezone: Europe/Berlin, window spans the October DST change
+  → each event converted with the offset in force at its own instant
+
+config timezone: "UTC+2" / "+02:00"
+  → fixed offset, no DST; output timezone: "UTC+02:00"
+
+config timezone: "SAST" / "IST"
+  → refused before any fetch: abbreviations are ambiguous (IST is three zones);
+    use an IANA name or a fixed offset
+
+window of 9 days, Mon 2026-10-05 to Tue 2026-10-13
+  → weekday trends reported, each row with its occurrence count:
+    mon 2, tue 2, wed 1, thu 1, fri 1, sat 1, sun 1    # no warning; the counts
+                                                         # show how thin each row is
+```
+
+### 17d. What is counted
+
+Reviewer = not the PR author, not a bot; live comments only (not pending, not
+deleted), as everywhere else in this spec. Every reviewer share is reported in two
+units side by side: raw comments, and engagements (a burst of comments in one sitting
+coalesces to one, per the existing burst rule). The gap between the two is itself a
+signal: many comments in few sittings means a few deep reviews.
+
+```
+reviewer leaves 10 comments on PR 5 within one sitting on Tuesday
+  → tue: { comments: 10, engagements: 1 }
+
+three reviewers each leave 1 comment on different PRs on Wednesday
+  → wed: { comments: 3, engagements: 3 }        # same total as above would mislead;
+                                                  # the pair shows spread vs depth
+
+reviewer comments Tuesday 23:50 and Wednesday 00:10 in one sitting (project tz)
+  → one engagement, counted on tue (the sitting's first event);
+    comments split: tue 1, wed 1
+
+comment by a bot account on Thursday
+  → excluded from every reviewer count
+
+comment later deleted, or still pending (unsubmitted review)
+  → excluded
+
+PR author replies in their own PR's thread
+  → not a reviewer count; goes to the author control (17f)
+
+weekday shares
+  → share_of_comments and share_of_engagements per weekday, each summing to 1
+    over the window                             # shares, plus the raw counts behind them
+```
+
+### 17e. Approvals and merges, kept apart
+
+"Got approved" and "was merged" are independent facts about a PR. Bunching reports
+them as two weekday series, and the cohort as a 2x2 of the two. There is no "final
+approval" series (it conflated the two). The merge rate is always shown beside the
+2x2, so every cell's denominator is visible. §16's
+`LOW_APPROVAL_COVERAGE` is unchanged for now; aligning it with this 2x2 is a separate
+step (board item `merge-policy-check`).
+
+```
+reviewer approves Mon, author pushes, approval goes stale, reviewer re-approves Thu
+  → approval events: mon 1, thu 1               # each is review work done that day
+
+PR merged Thu 14:00 (project tz)
+  → merges: thu 1                               # keyed on merge time, separate series
+
+cohort of 100 closed PRs: 70 approved+merged, 10 approved+declined,
+15 unapproved+merged, 5 unapproved+declined
+  → approval_merge: { approved_merged: 70, approved_unmerged: 10,
+                      unapproved_merged: 15, unapproved_unmerged: 5,
+                      merge_rate: 0.85 }
+
+same cohort
+  → no warning; each cell lists its PR numbers so a reader can open them
+    (unapproved_merged: [..15 PRs..])           # no warnings in the MVP
+
+PR still open at snapshot, approved
+  → counted in approved_unmerged, and the cell reports how many of its PRs are
+    still open                                  # open is not the same as declined
+
+PR approved by a bot account (e.g. an auto-approve app)
+  → not an approval event; the PR counts as unapproved for the 2x2
+```
+
+Later option, not MVP: checking merges against a configured pre-merge policy (for
+example "2 approvals and no unresolved comments"), see `merge-policy-check`.
+
+### 17f. Author control
+
+The PR authors' own activity by weekday, shown beside the reviewer series so a reader
+can tell "busy for everyone" from "busy for reviewers". No ratio is flagged and no
+statistical test is run: volume is for reading, not warning.
+
+```
+PR author replies in a thread on their own PR on Wednesday
+  → author control: wed comments 1 (engagements per the same burst rule)
+
+PR author pushes commits on Wednesday
+  → author control: wed pushes 1                # significant pushes, per §3
+
+reviewers did 30% of their commenting on Wednesday, authors 15%
+  → both shares shown side by side; no warning
+
+a reviewer who is also the author of another PR in the cohort
+  → reviewer on others' PRs, author on their own; each event counted by its role
+    in that PR
+
+nobody active on Sunday
+  → sun row present with zeros                  # all seven weekdays always listed
+```
+
+### 17g. Two windows: event window and cohort
+
+Weekday rhythm is a calendar question, so the weekday series (17d, 17e approval
+events and merges, 17f) count every event dated inside the window [start, end],
+whichever PR it belongs to. Per-PR measures (weekday of first reviewer engagement,
+the 17e 2x2) belong to the PR, so they use the usual creation-date cohort (§1f).
+Bunching is the first consumer of `since` (§12a): PRs opened before the window are
+fetched narrowed to events at or after `start`; events after `end` are dropped by the
+consumer. Window bounds are dates read in the project timezone (17c).
+
+```
+window Oct 1 to Oct 31; PR opened Sep 28, reviewer comments Oct 2
+  → the comment counts in the weekday series (fri)
+    the PR is not in the cohort: no first-engagement row, not in the 2x2
+
+PR opened Oct 30, first reviewer comment Nov 3
+  → in the cohort; first engagement weekday tue (Nov 3)  # per-PR: follows the PR
+    the Nov 3 comment is not in the weekday series      # outside the event window
+
+PR opened Oct 30, no reviewer engagement by the snapshot
+  → in the cohort; first engagement: none (still waiting), counted as such,
+    not dropped
+
+PR opened Aug 1, approved Oct 14, merged Oct 15
+  → weekday series: approval event wed, merge thu; not in the cohort
+
+comment at 2026-10-31T23:30:00Z, timezone Africa/Johannesburg (01:30 Nov 1 local)
+  → outside the window                          # bounds are local dates
+
+PR opened before the window with no event inside it
+  → contributes nothing                         # not an error
+
+a pre-window PR fetched with since = window start
+  → its record is narrowed: used only for the weekday series, never for per-PR
+    metrics, never saved as the PR's record (§12a)
+```
+
+### 17i. Opt-in, and supplementing by rerun
+
+Bunching is opt-in: `run --bunching`. The pre-window fetch costs requests, so it never
+happens unasked. Data is kept so a later rerun only fetches what is missing: settled
+pre-window PRs are fetched whole and cached like any settled PR, and narrowed to the
+window when the report is built (§12a allows both).
+
+```
+run owner/repo --from 2026-10-01 --to 2026-10-31
+  → normal report, no bunching block, no pre-window fetch
+
+run owner/repo --from 2026-10-01 --to 2026-10-31 --bunching
+  → report plus a bunching block; fetches pre-window PRs active in the window
+
+plain run, then the same window with --bunching
+  → cohort PRs read from the cache; only the pre-window PRs are fetched
+
+same --bunching run repeated
+  → no requests for settled PRs, cohort or pre-window; open PRs refetched
+
+--bunching over Oct, later over Sep 15 to Oct 31
+  → only PRs not yet cached are fetched
+
+pre-window PR merged Sep 30, reviewed Sep 20 only
+  → fetched whole once if needed to learn it has no in-window events, then cached;
+    contributes nothing to the October series
+
+--bunching with --no-cache
+  → everything fetched, nothing saved; same report
+
+bunching rebuilt offline from the cache (the analyse path), no network
+  → same bunching block as the run that fetched it, for the same window
+```
+
+No incremental fetching of open PRs: runs are infrequent (every month or two), so
+refetching open PRs is cheap enough.
+
+### 17j. Bot-authored PRs
+
+Human review on a bot-authored PR (dependency bumps and the like) is a separate
+series beside the main one, never mixed in or dropped. Totals are the sum. More than
+light review there reads as a signal about the bot pipeline (could it be checked
+mechanically?), which the series' effort signals make visible. Heavy review on a
+human PR is likewise context, not a verdict: harder PRs draw more review.
+
+```
+human reviewer approves a Renovate PR on Wednesday
+  → bot_pr series: wed approval events 1; main series unchanged
+
+human leaves 6 comments over 3 rounds on a Dependabot PR
+  → bot_pr series carries its comments, engagements and effort signals
+    (17h), same shape as the main series
+
+bot-authored PR: the bot's own pushes and comments
+  → excluded (bot activity); no author control row for bot PRs
+
+bot-authored PR in the cohort
+  → in the 2x2 and first-engagement measures, split out as bot-authored
+                                                # same split as the series
+
+cohort with no bot-authored PRs
+  → bot_pr series present, all zeros            # shape stable across repos
+```
+
+### 17k. Wait by opening weekday
+
+Does the day a PR is opened change how long it waits for a first look? One row per
+opening weekday (opened, or marked ready, in the project timezone; cohort PRs only),
+not a 7x7 opened-by-engaged table: a weekday column loses the wait length ("opened
+Thu, seen Wed" is 6 days or 13). Wait = ready to first reviewer engagement, as §2's
+queue. Still-waiting PRs are their own column and never enter the percentiles.
+Beside the rows, a flat count of first engagements by weekday.
+
+```
+row per opening weekday
+  → { opened: n, wait_p50_h, wait_p90_h, seen_within_1d: share,
+      seen_within_3d: share, still_waiting: n }  # thresholds config, default 1d, 3d
+
+37 PRs opened on Fridays, 2 still unreviewed at snapshot
+  → fri: opened 37, percentiles and shares over the 35 seen; still_waiting 2
+
+PR opened Fri 16:00, marked draft, ready Mon 09:00, first look Mon 11:00
+  → counted on mon, wait 2h                     # ready, not created, starts the clock
+
+opening weekday with 6 PRs
+  → p50 and shares given; wait_p90_h null       # p90 needs >= 10 seen PRs;
+                                                  # `opened` always shown
+
+opening weekday with no PRs
+  → row present: opened 0, everything else null
+
+bot-authored PRs
+  → their own rows block, same shape (17j)
+
+first engagements by weekday
+  → { mon: n, ..., sun: n } over cohort PRs seen in the window's cohort
+```
+
+### 17l. Edges, forges and failures
+
+```
+--bunching over a window with no events
+  → bunching block present, all zeros; no error
+
+--bunching on Bitbucket
+  → pushes are inferred from commit changes (§1i, already marked approximate);
+    follow-through and rework_after_gap carry approximate: true
+
+config release_day set, run without --bunching
+  → accepted and unused                         # config describes the project
+
+--bunching --tier 3
+  → no per-reviewer breakdown                   # never in the MVP, at any tier
+
+pre-window PRs active in the window exceed the search cap
+  → refused before fetching them: "narrow the window"   # a smaller set would
+                                                         # bias the shares
+
+rate limit hit during the pre-window fetch
+  → the usual one-line abort (§12); settled PRs fetched so far stay cached,
+    a rerun continues
+
+a pre-window PR returns 404
+  → skipped, recorded in fetch_errors; bunching block reports
+    pre_window_skipped: n
+```
+
+### 17m. Readable report
+
+The bunching block renders for a person as well as in JSON, ordered so the main
+question comes first.
+
+```
+rendered bunching block, top to bottom
+  → header: window, timezone and its source, release_day and its source,
+    weekday occurrence counts
+  → reviewer weekday table (comments, engagements, approval events, merges, shares)
+    beside the author control
+  → effort signals per weekday (breadth, depth, follow-through, length bands)
+  → wait by opening weekday (17k)
+  → approval x merge 2x2 with merge rate; PR numbers per cell
+  → bot-PR series last, same layout
+
+release_day configured
+  → the reviewer table gets an R-n label column beside the weekday, same rows
+                                                # a relabel, not a second table
+
+no release_day
+  → no R-n column; header says release_day: none
+
+weekday rows
+  → always Mon..Sun in that order, never sorted by volume
+```
+
+### 17n. Not supported (MVP)
+
+```
+two repos' bunching side by side, or a mapping of which repos go together
+  → not supported; run each repo and compare     # cross-repo alignment is a
+                                                  # general problem, little value here
+
+holidays, skipped release weeks
+  → not marked; they sit in the window as ordinary days
+                                                # the reader knows their calendar;
+                                                  # config holiday dates are a later option
+
+content-aware comment classification (keyword or LLM)
+  → not in the MVP (later option, see settled list)
+
+warnings of any kind
+  → none; a stuck-state warning such as stale review requests is a separate item
+
+per-reviewer breakdown
+  → none, at any tier
+```
+
+### 17h. Effort signals per weekday
+
+Content-free signals beside each weekday's counts, so a deep debugging day reads
+differently from a skim day. Reported per weekday and per cohort only; never per
+reviewer in the MVP.
+
+- breadth: distinct PRs reviewers touched that day, and comments per PR touched
+- thread depth: median depth of threads with reviewer activity that day
+- follow-through: share of that day's review engagements followed by an author push
+  on the same PR before the next reviewer engagement and within 14 days (config)
+- rework after a gap: an author push more than 14 days after the last review
+  engagement, with none in between, reads as going back to the drawing board, not
+  as follow-through; counted separately
+- length bands (17a)
+
+```
+Tuesday: 10 reviewer comments, all on PR 5
+  → tue: { prs_touched: 1, comments_per_pr: 10.0 }
+
+Wednesday: 10 reviewer comments on 10 different PRs
+  → wed: { prs_touched: 10, comments_per_pr: 1.0 }
+
+Thursday: reviewer replies at depth 4 in one thread, and starts two new threads
+  → thu thread depth median over the three threads with activity that day
+
+review engagement Mon; author pushes Wed; next reviewer engagement Thu
+  → Monday's engagement followed through (counted once, on mon)
+
+review engagement Mon; author pushes Wed and Thu; next reviewer engagement Fri
+  → still one follow-through for Monday's engagement     # once per engagement
+
+review engagement Mon; next reviewer engagement Tue; author pushes Wed
+  → Monday's engagement: no follow-through (the next review came first);
+    Tuesday's engagement: followed through
+
+review engagement Oct 1; author's next push Oct 20, no reviewer activity between
+  → Oct 1 engagement: no follow-through; one rework_after_gap, on the push's day
+
+review engagement on a PR that is merged before any author push
+  → no follow-through                           # merged as-is; not an error
+
+author push by a non-author maintainer (§1h)
+  → not follow-through                          # the author didn't iterate
+
+weekday with no reviewer activity
+  → effort fields null (not 0)                  # nothing to measure, not "zero depth"
+```
+
+---
+
 ## Technology recommendation
 
 ### Constraints that emerged from the interview
@@ -1885,3 +2368,35 @@ backends (Pydantic) → records JSONL (de-anon cache, 0700) → per-PR compute (
 - **`scipy.stats` vs DuckDB natives:** Spearman/percentiles can come from either; prefer DuckDB
   `quantile_cont`/`corr`-over-ranks at the boundary so the stats travel with the query, `scipy` only
   where a native is missing. One stats surface; no private per-analysis median/percentile helpers.
+
+### Review bunching (§17)
+
+Constraints from the §17 cases:
+
+1. **Event-level, cross-PR, one pass.** The weekday series (17d-17f, 17h, 17j) count
+   events from every PR active in the window, including pre-window PRs (17g). Each PR
+   contributes a handful of per-weekday increments, so the cross-PR work is counters,
+   not a query engine.
+2. **Sequential per-PR walks.** Sittings (17d), follow-through and rework_after_gap
+   (17h) and ready-to-first-look waits (17k) are ordered walks over one PR's events,
+   the same shape as §3's arm/disarm. Plain Python per PR, bounded memory.
+3. **Percentiles over small row sets.** p50/p90 in 17k run over one row per cohort PR
+   per opening weekday; numpy (already a dependency) is enough.
+4. **Timezones.** IANA names plus fixed offsets, DST per instant (17c): stdlib
+   `zoneinfo` and `datetime.timezone`. On Linux it uses the system tz database; a
+   Windows user would need the `tzdata` package.
+5. **Validated config** (release_day spellings, timezone, band and day thresholds,
+   17a-17c, 17h, 17k): the existing Pydantic config path, refusing before any fetch.
+6. **Narrowing equivalence** (17g, §12a): the test for every `since` path is "equals
+   the whole fetch filtered"; with settled PRs fetched whole (17i), narrowing is a
+   filter at report time, so the first build needs no forge-specific early stop.
+
+**Recommendation: build it inside the existing Python package, with no new
+dependency.** A stream over records, one PR at a time, folds each PR into weekday
+accumulators and emits one wait row per cohort PR; rendering goes through the existing
+renderer. The tension with the DuckDB late-aggregation recommendation above resolves
+in favour of plain Python here: bunching's aggregates are sums plus one percentile over
+at most a cohort's rows, which doesn't earn a query engine. If DuckDB lands for the
+§6 metrics, bunching's accumulators move onto it unchanged in meaning. Whether the
+record loader itself streams at multi-GB cache sizes is the board item's step 3, a
+separate check.
