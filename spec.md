@@ -1949,20 +1949,36 @@ window of 9 days, Mon 2026-10-05 to Tue 2026-10-13
 
 Reviewer = not the PR author, not a bot; live comments only (not pending, not
 deleted), as everywhere else in this spec. Every reviewer share is reported in two
-units side by side: raw comments, and engagements (a burst of comments in one sitting
-coalesces to one, per the existing burst rule). The gap between the two is itself a
-signal: many comments in few sittings means a few deep reviews.
+units side by side: raw comments, and engagements. An engagement is one §3 reviewer
+window: a commit arms the reviewer, their next comment or approval disarms them and
+starts the engagement, and only a significant push re-arms them for a new one.
+Everything the reviewer says on that PR in between is the same engagement, however
+long it spans; there is no time-gap "sitting" (design decision 14). An engagement is
+counted on the day of the event that starts it. The gap between the two units is
+itself a signal: many comments in few engagements means a few deep reviews.
 
 ```
-reviewer leaves 10 comments on PR 5 within one sitting on Tuesday
+reviewer leaves 10 comments on PR 5 on Tuesday, no push between them
   → tue: { comments: 10, engagements: 1 }
+
+reviewer comments Monday and again Tuesday on PR 5, no significant push between
+  → mon: { comments: 1, engagements: 1 }, tue: { comments: 1, engagements: 0 }
+                                                # one engagement, however long
+
+reviewer comments Monday; author makes a significant push Tuesday; reviewer
+comments Wednesday
+  → mon engagements 1, wed engagements 1        # the push re-armed the reviewer
+
+reviewer comments Monday; author makes a sub-threshold push Tuesday; reviewer
+comments Wednesday
+  → mon engagements 1, wed engagements 0        # small pushes don't re-arm (§3)
 
 three reviewers each leave 1 comment on different PRs on Wednesday
   → wed: { comments: 3, engagements: 3 }        # same total as above would mislead;
                                                   # the pair shows spread vs depth
 
-reviewer comments Tuesday 23:50 and Wednesday 00:10 in one sitting (project tz)
-  → one engagement, counted on tue (the sitting's first event);
+reviewer comments Tuesday 23:50 and Wednesday 00:10, no push between (project tz)
+  → one engagement, counted on tue (the event that started it);
     comments split: tue 1, wed 1
 
 comment by a bot account on Thursday
@@ -2024,7 +2040,8 @@ statistical test is run: volume is for reading, not warning.
 
 ```
 PR author replies in a thread on their own PR on Wednesday
-  → author control: wed comments 1 (engagements per the same burst rule)
+  → author control: wed comments 1; author engagements are §4 author windows
+    (a reviewer comment arms the author, their next push or reply starts one)
 
 PR author pushes commits on Wednesday
   → author control: wed pushes 1                # significant pushes, per §3
@@ -2261,11 +2278,12 @@ reviewer in the MVP.
 
 - breadth: distinct PRs reviewers touched that day, and comments per PR touched
 - thread depth: median depth of threads with reviewer activity that day
-- follow-through: share of that day's review engagements followed by an author push
-  on the same PR before the next reviewer engagement and within 14 days (config)
-- rework after a gap: an author push more than 14 days after the last review
-  engagement, with none in between, reads as going back to the drawing board, not
-  as follow-through; counted separately
+- follow-through: share of that day's review engagements (17d) followed by an author
+  push on the same PR (any size, not a base merge) within 14 days (config) of the
+  engagement's start, before the reviewer's next engagement
+- rework after a gap: an author push more than 14 days after the engagement's start,
+  with no author push in between, reads as going back to the drawing board, not as
+  follow-through; counted separately, on the push's day
 - length bands (17a)
 
 ```
@@ -2278,15 +2296,17 @@ Wednesday: 10 reviewer comments on 10 different PRs
 Thursday: reviewer replies at depth 4 in one thread, and starts two new threads
   → thu thread depth median over the three threads with activity that day
 
-review engagement Mon; author pushes Wed; next reviewer engagement Thu
-  → Monday's engagement followed through (counted once, on mon)
+review engagement Mon; author makes a significant push Wed; reviewer comments Thu
+  → Monday's engagement followed through (counted once, on mon);
+    Thursday starts a new engagement
 
-review engagement Mon; author pushes Wed and Thu; next reviewer engagement Fri
+review engagement Mon; author pushes Wed (small) and Thu (significant); reviewer
+comments Fri
   → still one follow-through for Monday's engagement     # once per engagement
 
-review engagement Mon; next reviewer engagement Tue; author pushes Wed
-  → Monday's engagement: no follow-through (the next review came first);
-    Tuesday's engagement: followed through
+review engagement Mon; reviewer comments again Tue; author pushes (small) Wed
+  → one engagement (Mon), followed through by the Wed push;
+    Tuesday's comment is part of Monday's engagement     # no re-arm between
 
 review engagement Oct 1; author's next push Oct 20, no reviewer activity between
   → Oct 1 engagement: no follow-through; one rework_after_gap, on the push's day
@@ -2377,7 +2397,7 @@ Constraints from the §17 cases:
    events from every PR active in the window, including pre-window PRs (17g). Each PR
    contributes a handful of per-weekday increments, so the cross-PR work is counters,
    not a query engine.
-2. **Sequential per-PR walks.** Sittings (17d), follow-through and rework_after_gap
+2. **Sequential per-PR walks.** Engagements as §3 windows (17d), follow-through and rework_after_gap
    (17h) and ready-to-first-look waits (17k) are ordered walks over one PR's events,
    the same shape as §3's arm/disarm. Plain Python per PR, bounded memory.
 3. **Percentiles over small row sets.** p50/p90 in 17k run over one row per cohort PR
