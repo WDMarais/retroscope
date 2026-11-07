@@ -434,3 +434,217 @@ only on comments).
 ## Deferred (untested here — do NOT implement blind)
 - `overrides` actual recompute of derived fields (only flagging is tested).
 - `relational` LOC-based seeder/feeder axis (only the PR-count axis is asserted).
+
+---
+
+# Review-bunching addendum (2026-11-07)
+
+Scope: the red suite for spec §12a `since` and §17 review bunching (163 strict xfails in
+`tests/spec/test_since.py` and `tests/spec/test_bunching_{config,series,effort,wait,bots,cli}.py`,
+fixtures in `tests/spec/_bunching.py`). Everything above stays ground truth; this section
+adds the contracts for the new block, the walk extractions it needs and the run wiring.
+
+## B1 - signed-off decisions
+
+- **Pre-window PRs: fetch whole, walk whole.** Every pre-window PR is fetched whole through
+  the normal cached `_gather` path. Arm/engage walks run over its full history; only events
+  inside the window are counted. `since.narrow`, the RawStore refusal, the
+  `compute_pr_metrics` refusal and `ForgeRecord.since` are still built (§12a contract). A
+  narrowed record handed to bunching treats every requested reviewer as armed at `since`.
+- **Discovery: search plus cache scan.** GitHub `repo:o/r is:pr created:<FROM updated:>=FROM`;
+  Bitbucket `created_on < FROM AND updated_on >= FROM`. Overshoot is harmless (out-of-window
+  events are ignored); the 1000-result cap raises the existing "narrow the window" ForgeError.
+  Offline `analyse` scans the repo's cached envelopes created before FROM.
+- **merge_rate is closed-only:** merged / (merged + declined); null with no closed PRs.
+- **long_open:** each section's `approval_merge` gains
+  `long_open: {older_than_days: N, n, prs: [...]}`: cohort PRs still open at the snapshot whose
+  age from `created_on` exceeds N days, drafts included. `bunching.long_open_days`, default 30.
+  Report content, not a warning.
+- **rework_after_gap is always an int** (0 or n). The null-on-no-reviewer-activity rule covers
+  only the reviewer-derived effort fields.
+- **Bot PRs (gap 3):** a bot author's significant push re-arms reviewers (as §3, via
+  `is_author_push`) but is never follow-through or rework.
+- **17k wait (gap 6)** is literally `latency.compute_buckets().queue_hours` of the cohort PR:
+  draft time always subtracted, weekends subtracted when `exclude_weekends` is on.
+- **Pre-window 404:** the usual skip line, `pre_window_skipped += 1`, no `fetch_errors` entry.
+- **`bunching/` is a package**; `pre_window_skipped` and `forge` are kwargs of
+  `compute_bunching` (records do not carry their forge; the flag is per block).
+
+## B2 - conventions (implementation-trivial batch, signed off)
+
+- Config: `release_day` and `timezone` top level; `release_day` normalised to a 3-letter key
+  ("thu"), `timezone` reported as the IANA name given or "UTC+HH:MM". Thresholds under
+  `bunching`: `length_bands {sparse_below: 50, verbose_above: 5000}`, `follow_through_days: 14`,
+  `seen_within_days: [1, 3]`, `long_open_days: 30`. Invalid timezone or inverted bands are
+  refused in `load_config` (so before any fetch, exit 2 via `parser.error`).
+- R-offsets: signed day distance from the release day, wrapped to -3..+3 (Thursday release:
+  Mon R-3 .. Sun R+3; Monday release: Fri R-3, Sat R-2, Sun R-1, Tue R+1). Null with no
+  release day.
+- Length bands inclusive at both thresholds (50 and 5000 are "standard"). Quartiles, p50 and
+  p90 come from `stats.percentile` (numpy linear). `seen_within_Nd` keys follow the config.
+- Nulls: shares null without a denominator, 0.0 on an idle day inside an active window;
+  `still_waiting` null on an empty row; follow-through share null with no engagements.
+- Counting: engagements per reviewer per PR; a merge counts only as a merge; `prs_touched`
+  includes approvals; a thread counts on a day only if a reviewer commented in it that day,
+  at its depth as of the end of that day; an author push is significant on cumulative lines
+  since the last significant push; follow-through within 14 days is inclusive, by instant;
+  seen shares are over seen PRs; a PR ready after the window end stays in the cohort; a
+  narrowed record never enters the cohort.
+- Sections: `human` and `bot_prs`, shares per section, `bot_prs` rows have `author: None`
+  and their own wait rows. No identities anywhere in the block.
+- CLI: `--bunching` needs `--created` and is refused with `--prs`. Fetch order: cohort, then
+  pre-window in search order. `"bunching"` joins `tiers.TIER_1`; the block is identical at
+  every tier. Render headings are placeholders. PR ids are strings: "17" for one repo,
+  "owner/repo#17" when pooled. One block-level `follow_through_approximate`, true for
+  `forge="bitbucket"`.
+- §12a: GitHub commits dated by committer date (as `reaction.py`); `narrow` keeps the
+  diffstat whole, never skips it; `ForgeRecord.since` is set by the runner after `to_record`
+  (`_flatten` drops envelope keys).
+
+## B3 - module layout (new and changed)
+
+```
+retroscope/
+  records.py          + ForgeRecord.since, ReviewerArm, AuthorArm
+  config.py           + release_day, timezone, Bunching sub-model
+  since.py            narrow()
+  rawstore.py         save() refuses a narrowed payload
+  metrics/__init__.py compute_pr_metrics() refuses a narrowed record
+  metrics/reaction.py + reviewer_arms()     (reviewer_windows rebuilt on it)
+  metrics/author.py   + author_arms()       (author_windows rebuilt on it)
+  metrics/threads.py  + threads()           (analyze rebuilt on it)
+  bunching/
+    __init__.py       length_band, compute_bunching (fold, one record at a time)
+    calendar.py       window in tz, weekday occurrences, R-offsets
+    events.py         one ForgeRecord -> its dated, classified events
+    sections.py       weekday series, effort, wait, first_engagements,
+                      approval_merge (+ long_open)
+  transports/github_http.py, bitbucket_http.py  + search_active_pr_numbers()
+  run.py              --bunching wiring, search_active_pr_numbers dispatch, offline scan
+  tiers.py, render.py "bunching" in TIER_1, bunching section
+```
+
+## B4 - shared types (`records.py`)
+
+- `ForgeRecord.since: str | None = None` - ISO instant; set only on narrowed records.
+- `ReviewerArm(reviewer: str, armed_at: str, engaged_at: str | None, kind: str | None)` -
+  one arm of one reviewer on one PR; `kind` is the engaging event ("comment", "approval",
+  "changes_requested"), None while still armed. Consumed by `reaction` and `bunching.events`.
+- `AuthorArm(armed_at: str, responded_at: str | None, kind: str | None)` - one author arm
+  (§4); `kind` is "push" or "reply". Consumed by `author` and `bunching.events`.
+
+The canonical block shape is `tests/spec/_bunching.empty_block()` plus `long_open`.
+
+## B5 - implementation order (DAG)
+
+```
+records.since --+--> rawstore refusal
+                +--> compute_pr_metrics refusal
+                +---------------------------------------+
+config(bunching) ---------------------------------------+
+since.narrow (leaf)                                     v
+[pins] -> walk extraction -> armed-at-since step -> bunching/ --> run.py --> tiers+render
+transports.search_active_pr_numbers (leaf) -----------------------^
+```
+
+1. `records.since` - leaf, high fanout.
+2. `config` bunching keys - leaf; test_bunching_config.
+3. `since.narrow` - leaf (timeutil only).
+4. RawStore and `compute_pr_metrics` refusals - depend on 1.
+5. Characterization pins, then extract `reviewer_arms`, `author_arms`, `threads` with NO
+   behaviour change. Pin `reviewer_windows`, `author_windows`, `analyze` outputs over the
+   existing fixtures first; each extraction is its own revertible step.
+6. Armed-at-`since` for narrowed records - the one deliberate semantic step, isolated. Only
+   reachable from bunching (step 4 keeps narrowed records out of per-PR metrics).
+7. `bunching/`: calendar -> events -> sections -> fold. Blocked on the harness edits in B7.
+8. `transports.search_active_pr_numbers` - leaf, may run in parallel with 1-7.
+9. `run.py` wiring and the offline scan. Blocked on the discovery check in B8.
+10. `tiers` + `render` - terminals.
+
+## B6 - per-module interface
+
+### `since.py`
+- `narrow(forge, resources, since) -> dict` - a deep copy; metadata whole, undated rows kept,
+  dated rows kept iff at/after `since` (compared as instants), diffstat whole, marked
+  `since`. Refuses a naive or unparseable `since` with ValueError. Implied by test_since.
+
+### `rawstore.py`, `metrics/__init__.py`
+- `RawStore.save(...)` raises ValueError naming "since" when the resources are narrowed.
+- `compute_pr_metrics(record, ...)` raises ValueError naming "since" when `record.since`.
+
+### `metrics/reaction.py`, `metrics/author.py`, `metrics/threads.py`
+- `reviewer_arms(record, config, now=None, *, armed_from=None) -> Iterator[ReviewerArm]` -
+  the §3 walk (first author push arms regardless of size; re-arm on a significant
+  cumulative push; no arming in draft or at/after terminal). `armed_from` (step 6) arms every
+  requested reviewer at that instant; bunching passes `record.since`.
+- `author_arms(record, config, now=None) -> Iterator[AuthorArm]` - the §4 walk.
+- `threads(record) -> list[list[Comment]]` - roots (missing parent = root, as `is_root`) with
+  their replies in time order; `analyze` keeps returning max depth from it.
+
+### `bunching/`
+- `length_band(length, config=None) -> "sparse" | "standard" | "verbose"`.
+- `compute_bunching(records, window, config=None, forge="github", pre_window_skipped=0) -> dict`
+  - `records` is any iterable, consumed once; per-record accumulators only, no list of
+  records kept (memory constraint). Cohort = created in `window` read in the project tz and
+  not narrowed; everything else contributes window events only.
+- `calendar`: `tz(config)`, `window_bounds(window, tz)`, `occurrences(window)`,
+  `release_offset(day, release_day)`.
+- `events.pr_events(record, config, window) -> PREvents` (local type): reviewer comments,
+  engagements (from `reviewer_arms`), approvals, merges, author comments/pushes (from
+  `author_arms` and `pushes`), threads, and for cohort PRs the wait (`queue_hours`), seen
+  instants and approval/merge cell. Bot handling reads the baked `is_bot` only.
+- `sections`: accumulators for the weekday series, effort, wait_by_opening_day,
+  first_engagements and approval_merge (+ long_open); `finish()` emits the section dict.
+
+### `transports`
+- `search_active_pr_numbers(owner, repo, before, token=None, timeout=...) -> list[int]` -
+  the B1 queries; same paging, cap and error mapping as `search_pr_numbers`.
+
+### `run.py`
+- `search_active_pr_numbers(forge, owner, repo, before, token, timeout)` - dispatch like
+  `_search`; the seam the CLI tests monkeypatch.
+- `--bunching`: validate (`--created` required, `--prs` refused) after `load_config`; gather
+  cohort, then pre-window numbers minus cohort; LookupError on a pre-window PR prints the
+  skip line and counts; ForgeError still aborts. Records stream into `compute_bunching`.
+- Offline `analyse --bunching`: cached envelopes for the repo created before FROM, skipping
+  any whose `fetched_at` is before FROM (it cannot hold an in-window event).
+
+## B7 - test edits required before step 7 (harness-writer, approved in principle)
+
+- `test_bunching_cli.py:test_tier_three_has_no_per_reviewer_bunching` - asserts `"rev"` not in
+  the dumped block, which the key names ("reviewer") always contain. Use a distinctive login
+  (e.g. `alice`) in the CLI fixture.
+- `test_bunching_series.py:test_force_bot_config_excludes_comment` and
+  `test_bunching_bots.py:test_force_bot_author_makes_a_bot_pr` - build the records with
+  `is_bot` baked (or via `to_record(raw, config=...)`); bunching never re-derives bots.
+- Rework always an int: `_bunching.ZERO_EFFORT["rework_after_gap"]` -> 0, and
+  `test_weekday_without_reviewer_activity_has_null_effort` expects 0 for that field.
+- Add `long_open` to `zero_section` and cases for it (threshold edge, drafts, merged
+  excluded, pre-window excluded, config key).
+- merge_rate closed-only: check the existing cases with open PRs against the new denominator.
+
+## B8 - pre-implementation decisions / checks
+
+- **Discovery superset check (blocks step 9).** GitHub's docs define `updated:` but not what
+  counts as an update. Empirically, on astral-sh/ruff for one past month: fetch the PRs
+  created in the prior 3 months whole, list those with an event inside the month, and
+  confirm every one is returned by `created:<FROM updated:>=FROM`. If any is missing, stop
+  and return to the user; do not paper over it.
+- Bitbucket `updated_on` gets the same check when Bitbucket bunching is first run on real
+  data; until then it is an inference.
+
+## B9 - deferred
+
+- Bitbucket `since=` early stop (5 strict xfails in test_since stay red).
+- Offline vs fetched `pre_window_skipped`: a pre-window 404 counts on the fetching run but
+  is simply absent offline (0). Accepted difference; untested.
+- The raw-cache memory wall (board step 3): the fold is streaming, but `_gather_cached`
+  reading at multi-GB scale is untested.
+
+## B10 - tracer bullet assessment
+
+Not recommended. The seams that cross modules are all pinned: `run` -> `compute_bunching`
+by the CLI tests (fake transport, full block asserted), `compute_bunching` by five unit
+files, the walk primitives by characterization pins over existing outputs. The one real
+uncertainty is external (GitHub `updated:` semantics), which a tracer would not resolve any
+better than the B8 check, so that check gates step 9 instead.
