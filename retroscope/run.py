@@ -329,6 +329,10 @@ def main(argv=None):
                         help="release cadence window in hours (e.g. 168 for weekly); "
                              "enables the *_windows age fields and *_severity grading. "
                              "Overlays [cadence].window_hours from any --config file")
+    common.add_argument("--bunching", action="store_true",
+                        help="add a review-bunching block (§17): weekday rhythm of "
+                             "review by event date; run also fetches PRs opened before "
+                             "the --created window that were active in it")
 
     run = sub.add_parser("run", parents=[common],
                          help="fetch PRs from the forge (reusing the raw cache) and "
@@ -400,6 +404,8 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(f"invalid config: {exc}")
 
+    if args.bunching:
+        raise NotImplementedError("--bunching (spec §17) not implemented")
     seen = []
     options = {"forge": args.forge, "config_files": args.config, "created": args.created,
                "cadence_window_hours": args.cadence_window_hours,

@@ -46,8 +46,9 @@ class BitbucketTransport:
     """
 
     def __init__(self, workspace, repo, pr_number, token=None,
-                 timeout=DEFAULT_TIMEOUT_SECONDS):
+                 timeout=DEFAULT_TIMEOUT_SECONDS, since=None):
         self.workspace = workspace
+        self.since = since
         self.repo = repo
         self.pr = pr_number
         self.token = token or os.environ.get("BITBUCKET_TOKEN")
@@ -59,6 +60,8 @@ class BitbucketTransport:
         return f"{_API}/{self.workspace}/{self.repo}"
 
     def fetch(self, resource):
+        if self.since is not None:
+            raise NotImplementedError("since (spec §12a) not implemented")
         pr = f"{self._base}/pullrequests/{self.pr}"
         if resource == "metadata":
             return self._request(pr)
