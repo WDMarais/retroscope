@@ -180,6 +180,23 @@ class ThreadSummary(_Base):
     non_author_comments: int = 0
 
 
+class ReviewerArm(_Base):
+    """One arm of one reviewer on one PR (§3 walk). `kind` is the engaging event
+    ("comment", "approval", "changes_requested"); both are None while still armed."""
+    reviewer: str
+    armed_at: str
+    engaged_at: str | None = None
+    kind: str | None = None
+
+
+class AuthorArm(_Base):
+    """One author arm (§4 walk). `kind` is the disarming event ("push" or "reply");
+    both are None while still armed."""
+    armed_at: str
+    responded_at: str | None = None
+    kind: str | None = None
+
+
 class ResponseWindow(_Base):
     reviewer: str
     blocked_from: str | None = None

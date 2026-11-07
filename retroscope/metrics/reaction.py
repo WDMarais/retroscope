@@ -16,11 +16,13 @@ not arm; only the author's own push arms (§1h); bots are never armed; no commit
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from retroscope import timeutil
 from retroscope.config import load_config
 from retroscope.metrics.churn import is_significant_push
 from retroscope.metrics.pushes import is_author_push
-from retroscope.records import ResponseWindow
+from retroscope.records import ResponseWindow, ReviewerArm
 
 
 def blocking_available(record) -> bool:
@@ -60,24 +62,30 @@ def _armable(record):
     return ids
 
 
-def reviewer_windows(record, config, now=None) -> list[ResponseWindow]:
-    config = load_config(config)
-    if not blocking_available(record):
-        return []
+def _engagements(record, who):
+    """(timestamp, kind) of each live engagement by `who`, in time order; on a tie
+    comments come before approval/changes_requested events."""
+    return sorted(
+        [(c.created_on, "comment") for c in record.comments
+         if c.is_live and not c.is_bot and c.author.id == who]
+        + [(e.timestamp, e.type) for e in record.activity
+           if e.type in ("approval", "changes_requested")
+           and not e.actor.is_bot and e.actor.id == who],
+        key=lambda x: timeutil.parse(x[0]))
 
+
+def reviewer_arms(record, config, now=None) -> Iterator[ReviewerArm]:
+    """The §3 walk: each arm of each armable reviewer, reviewers in id order, arms
+    in time order. The author's first push arms regardless of size; later pushes
+    re-arm only when significant on lines cumulated since the last arm; no arming
+    in draft or at/after the terminal. An arm still open at the terminal has
+    engaged_at None."""
+    config = load_config(config)
     md = record.metadata
-    now_ts = now or md.fetched_at
     pr_total = record.diffstat.totals.lines_changed
     draft = timeutil.draft_intervals(record)
-    terminal, kind = _terminal(record, now)
+    terminal, _kind = _terminal(record, now)
     term_t = timeutil.parse(terminal)
-    stall_hours = config.stall_hours
-
-    def span(a, b):
-        h = timeutil.hours_between(a, b)
-        if h is None:
-            return None
-        return max(0.0, h - timeutil.overlap_hours(a, b, draft))
 
     # A commit's timestamp is its git committer.date (local authoring time), which can
     # predate the PR opening — a long-lived branch carries commit dates from before it
@@ -100,21 +108,12 @@ def reviewer_windows(record, config, now=None) -> list[ResponseWindow]:
               and not _in_draft(e.timestamp, draft)
               and timeutil.parse(e.timestamp) < term_t]
 
-    windows = []
     for who in sorted(_armable(record)):
-        disarms = sorted(
-            [c.created_on for c in record.comments
-             if c.is_live and not c.is_bot and c.author.id == who]
-            + [e.timestamp for e in record.activity
-               if e.type in ("approval", "changes_requested")
-               and not e.actor.is_bot and e.actor.id == who],
-            key=timeutil.parse)
-        ever_commented = any(
-            c.is_live and not c.is_bot and c.author.id == who for c in record.comments)
-
-        # merge pushes + this reviewer's disarms; pushes sort before disarms on a tie
+        # merge pushes + this reviewer's engagements; pushes sort before engagements
+        # on a tie
         timeline = [(timeutil.parse(e.timestamp), 0, "push", e) for e in pushes]
-        timeline += [(timeutil.parse(t), 1, "disarm", t) for t in disarms]
+        timeline += [(timeutil.parse(t), 1, "engage", (t, k))
+                     for t, k in _engagements(record, who)]
         timeline.sort(key=lambda x: (x[0], x[1]))
 
         armed = False
@@ -129,16 +128,46 @@ def reviewer_windows(record, config, now=None) -> list[ResponseWindow]:
                         armed, ever_armed, arm_time, cum = True, True, _arm_at(obj.timestamp, who), 0
                     elif is_significant_push(cum, pr_total):
                         armed, arm_time, cum = True, _arm_at(obj.timestamp, who), 0
-            else:  # disarm
-                if armed:
-                    windows.append(ResponseWindow(
-                        reviewer=who, blocked_from=arm_time, hours=span(arm_time, obj),
-                        resolved=True, close_reason="resolved",
-                        cold=not ever_commented,
-                        author_commits_in_window=_author_commits(record, arm_time, obj)))
-                    armed, arm_time, cum = False, None, 0
+            elif armed:  # engagement disarms
+                ts, engage_kind = obj
+                yield ReviewerArm(reviewer=who, armed_at=arm_time, engaged_at=ts,
+                                  kind=engage_kind)
+                armed, arm_time, cum = False, None, 0
 
-        if armed:  # window still open at terminal → close taxonomy
+        if armed:
+            yield ReviewerArm(reviewer=who, armed_at=arm_time)
+
+
+def reviewer_windows(record, config, now=None) -> list[ResponseWindow]:
+    config = load_config(config)
+    if not blocking_available(record):
+        return []
+
+    md = record.metadata
+    now_ts = now or md.fetched_at
+    draft = timeutil.draft_intervals(record)
+    terminal, kind = _terminal(record, now)
+    stall_hours = config.stall_hours
+
+    def span(a, b):
+        h = timeutil.hours_between(a, b)
+        if h is None:
+            return None
+        return max(0.0, h - timeutil.overlap_hours(a, b, draft))
+
+    windows = []
+    for arm in reviewer_arms(record, config, now):
+        who, arm_time = arm.reviewer, arm.armed_at
+        ever_commented = any(
+            c.is_live and not c.is_bot and c.author.id == who for c in record.comments)
+        if arm.engaged_at is not None:
+            windows.append(ResponseWindow(
+                reviewer=who, blocked_from=arm_time, hours=span(arm_time, arm.engaged_at),
+                resolved=True, close_reason="resolved",
+                cold=not ever_commented,
+                author_commits_in_window=_author_commits(record, arm_time,
+                                                         arm.engaged_at)))
+        else:  # window still open at terminal → close taxonomy
             windows.append(_close_open(record, who, arm_time, kind, terminal, now_ts,
                                        stall_hours, span, ever_commented))
     return windows
