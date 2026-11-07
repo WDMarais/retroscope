@@ -255,7 +255,6 @@ def test_force_bot_author_makes_a_bot_pr(monkeypatch, home):
     assert human["wed"]["reviewer"]["approval_events"] == 0
 
 
-@xfail
 def test_release_day_without_bunching_accepted_and_unused(monkeypatch, home):
     (home / "conf.toml").write_text('release_day = "thurs"\n')
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [])
@@ -265,7 +264,6 @@ def test_release_day_without_bunching_accepted_and_unused(monkeypatch, home):
     assert load_config({"release_day": "thurs"}).release_day == "thu"
 
 
-@xfail
 @pytest.mark.parametrize("toml, names", [
     ('release_day = "funday"\n', "(?is)monday.*sunday"),
     ('timezone = "SAST"\n', "(?i)IANA"),

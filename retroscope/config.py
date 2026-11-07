@@ -74,6 +74,71 @@ class Lens(BaseModel):
         return self
 
 
+WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
+            "sunday")
+
+_OFFSET = re.compile(r"^(?:UTC)?([+-])(\d{1,2})(?::?(\d{2}))?$")
+
+
+def _weekday_key(value):
+    """A weekday spelling ("thu", "Thurs", "Thursday") as its 3-letter key ("thu")."""
+    word = str(value).strip().lower()
+    for day in WEEKDAYS:
+        if len(word) >= 3 and day.startswith(word):
+            return day[:3]
+    raise ValueError(f"release_day {value!r} is not a weekday; use one of "
+                     + ", ".join(WEEKDAYS))
+
+
+def _timezone_name(value):
+    """An IANA zone name as given, "UTC", or a fixed offset as "UTC+HH:MM" (§17c).
+
+    Abbreviations (SAST, CET, PST) are refused even where the tz database happens to
+    carry them: they are ambiguous or carry their own DST rules."""
+    from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+    text = str(value).strip()
+    if text == "UTC":
+        return text
+    m = _OFFSET.match(text)
+    if m:
+        sign, hh, mm = m.group(1), int(m.group(2)), int(m.group(3) or 0)
+        if hh > 14 or mm > 59:
+            raise ValueError(f"timezone {value!r}: offset out of range")
+        return f"UTC{sign}{hh:02d}:{mm:02d}"
+    if "/" in text:
+        try:
+            ZoneInfo(text)
+            return text
+        except (ZoneInfoNotFoundError, ValueError):
+            pass
+    raise ValueError(f"timezone {value!r} is not an IANA zone name (e.g. "
+                     "Africa/Johannesburg) or a UTC offset (e.g. UTC+02:00)")
+
+
+class LengthBands(BaseModel):
+    """§17a comment-length bands: sparse below, verbose above, standard between
+    (both thresholds inclusive in standard)."""
+    model_config = ConfigDict(extra="ignore")
+    sparse_below: int = 50
+    verbose_above: int = 5000
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.sparse_below > self.verbose_above:
+            raise ValueError(f"length_bands: sparse_below ({self.sparse_below}) is above "
+                             f"verbose_above ({self.verbose_above})")
+        return self
+
+
+class Bunching(BaseModel):
+    """§17 thresholds."""
+    model_config = ConfigDict(extra="ignore")
+    length_bands: LengthBands = Field(default_factory=LengthBands)
+    follow_through_days: int = 14                     # 17h
+    seen_within_days: list[int] = Field(default_factory=lambda: [1, 3])  # 17k
+    long_open_days: int = 30                          # 17e long_open
+
+
 class Config(BaseModel):
     model_config = ConfigDict(extra="ignore")
     required_approvals: int = 1                       # §2a K
@@ -89,6 +154,20 @@ class Config(BaseModel):
     epsilon_hours: float = 1.0                        # §6 head-to-head draw band
     business_days: dict | None = None                 # §15 opt-in
     lenses: dict[str, Lens] = Field(default_factory=dict)  # §5a analysis-time grouping
+    # §17b/17c describe the project, so they sit top level; None = not configured
+    release_day: str | None = None                    # 3-letter key, e.g. "thu"
+    timezone: str | None = None                       # IANA name or "UTC+HH:MM"
+    bunching: Bunching = Field(default_factory=Bunching)
+
+    @field_validator("release_day", mode="before")
+    @classmethod
+    def _release_day(cls, value):
+        return None if value is None else _weekday_key(value)
+
+    @field_validator("timezone", mode="before")
+    @classmethod
+    def _timezone(cls, value):
+        return None if value is None else _timezone_name(value)
 
 
 def default_config() -> Config:

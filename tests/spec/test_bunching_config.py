@@ -107,13 +107,11 @@ def test_release_day_is_taken_as_given():
     assert row(block, "fri")["release_offset"] == "R+1"
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 @pytest.mark.parametrize("spelling", ["thu", "thurs", "Thursday", "THU", "thursday"])
 def test_release_day_spellings_read_as_thursday(spelling):
     assert load_config(cfg(release_day=spelling)).release_day == "thu"
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 @pytest.mark.parametrize("spelling, day", [
     ("mon", "mon"), ("Monday", "mon"), ("tue", "tue"), ("wed", "wed"),
     ("fri", "fri"), ("sat", "sat"), ("Sunday", "sun"),
@@ -122,7 +120,6 @@ def test_release_day_other_weekdays(spelling, day):
     assert load_config(cfg(release_day=spelling)).release_day == day
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_release_day_invalid_refused_naming_valid_days():
     with pytest.raises(ValueError, match="(?is)monday.*sunday"):
         load_config(cfg(release_day="funday"))
@@ -149,21 +146,18 @@ def test_timezone_named_in_output(given, named):
     assert block["timezone_source"] == "config"
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 @pytest.mark.parametrize("abbrev", ["SAST", "IST", "CET", "PST"])
 def test_timezone_abbreviation_refused(abbrev):
     with pytest.raises(ValueError, match="(?i)IANA"):
         load_config(cfg(timezone=abbrev))
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_timezone_unknown_name_refused():
     with pytest.raises(ValueError, match="(?i)IANA"):
         load_config(cfg(timezone="Mars/Olympus_Mons"))
 
 
 # ── 17a-17h thresholds under `bunching` ─────────────────────────────────────
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_bunching_threshold_defaults():
     b = load_config({}).bunching
     assert (b.length_bands.sparse_below, b.length_bands.verbose_above) == (50, 5000)
@@ -171,7 +165,6 @@ def test_bunching_threshold_defaults():
     assert b.seen_within_days == [1, 3]                      # 17k
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_bunching_band_thresholds_inverted_refused():
     with pytest.raises(ValueError, match="sparse_below"):
         load_config(cfg(bunching={"length_bands": {"sparse_below": 3000,
