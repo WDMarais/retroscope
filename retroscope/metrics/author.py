@@ -15,9 +15,11 @@ Do not "restore symmetry" with §3 — it erases the dropped-ball case this surf
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 from retroscope import timeutil
 from retroscope.config import load_config
-from retroscope.records import AuthorTimeline, AuthorWindow
+from retroscope.records import AuthorArm, AuthorTimeline, AuthorWindow
 
 
 def _terminal(record, now_ts):
@@ -31,10 +33,46 @@ def _terminal(record, now_ts):
     return now_ts, "open"
 
 
+def author_arms(record, config, now=None) -> Iterator[AuthorArm]:
+    """The §4 walk: one availability timeline for the author, arms in time order.
+    A reviewer live comment or changes_requested arms (not a bare approval, not a
+    bot, not the author); the author's next push or live reply disarms. An arm
+    still open at the end has responded_at None."""
+    load_config(config)
+    author_id = record.metadata.author.id
+
+    arms = ([c.created_on for c in record.comments
+             if c.is_live and not c.is_bot and c.author.id != author_id]
+            + [e.timestamp for e in record.activity
+               if e.type == "changes_requested" and not e.actor.is_bot
+               and e.actor.id != author_id])
+    disarms = ([(e.timestamp, "push") for e in record.activity
+                if e.type == "push" and e.actor.id == author_id]
+               + [(c.created_on, "reply") for c in record.comments
+                  if c.is_live and not c.is_bot and c.author.id == author_id])
+
+    # arm sorts before disarm on a tie so a same-instant reply still closes the arm.
+    events = ([(timeutil.parse(t), 0, "arm", (t, None)) for t in arms]
+              + [(timeutil.parse(t), 1, "disarm", (t, k)) for t, k in disarms])
+    events.sort(key=lambda x: (x[0], x[1]))
+
+    armed = False
+    arm_time = None
+    for _t, _p, kind, (ts, disarm_kind) in events:
+        if kind == "arm":
+            if not armed:
+                armed, arm_time = True, ts
+        elif armed:  # disarm
+            yield AuthorArm(armed_at=arm_time, responded_at=ts, kind=disarm_kind)
+            armed, arm_time = False, None
+
+    if armed:
+        yield AuthorArm(armed_at=arm_time)
+
+
 def author_windows(record, config, now=None) -> AuthorTimeline:
     config = load_config(config)
     md = record.metadata
-    author_id = md.author.id
     now_ts = now or md.fetched_at
     stall_hours = config.stall_hours
     weekend_win = config.weekend_window if config.exclude_weekends else None
@@ -50,40 +88,16 @@ def author_windows(record, config, now=None) -> AuthorTimeline:
                 a, b, timeutil.weekend_intervals(a, b, weekend_win))
         return max(0.0, h)
 
-    # arms: reviewer live comments + changes_requested (not bare approval, not bot,
-    # not the author); disarms: author push or author live comment.
-    arms = ([c.created_on for c in record.comments
-             if c.is_live and not c.is_bot and c.author.id != author_id]
-            + [e.timestamp for e in record.activity
-               if e.type == "changes_requested" and not e.actor.is_bot
-               and e.actor.id != author_id])
-    disarms = ([e.timestamp for e in record.activity
-                if e.type == "push" and e.actor.id == author_id]
-               + [c.created_on for c in record.comments
-                  if c.is_live and not c.is_bot and c.author.id == author_id])
-
-    # arm sorts before disarm on a tie so a same-instant reply still closes the arm.
-    events = ([(timeutil.parse(t), 0, "arm", t) for t in arms]
-              + [(timeutil.parse(t), 1, "disarm", t) for t in disarms])
-    events.sort(key=lambda x: (x[0], x[1]))
-
     windows = []
-    armed = False
-    arm_time = None
-    for _t, _p, kind, ts in events:
-        if kind == "arm":
-            if not armed:
-                armed, arm_time = True, ts
-        elif armed:  # disarm
-            windows.append(_window(record, arm_time, ts, True, "resolved",
+    for arm in author_arms(record, config, now):
+        if arm.responded_at is not None:
+            windows.append(_window(record, arm.armed_at, arm.responded_at, True,
+                                   "resolved", stall_hours, span))
+        else:  # open at terminal → the author still owes a response
+            terminal, term_kind = _terminal(record, now_ts)
+            reason = "censored" if term_kind == "open" else "superseded"
+            windows.append(_window(record, arm.armed_at, terminal, False, reason,
                                    stall_hours, span))
-            armed, arm_time = False, None
-
-    if armed:  # open at terminal → the author still owes a response
-        terminal, term_kind = _terminal(record, now_ts)
-        reason = "censored" if term_kind == "open" else "superseded"
-        windows.append(_window(record, arm_time, terminal, False, reason,
-                               stall_hours, span))
 
     return AuthorTimeline(available=True, timeline=windows)
 
