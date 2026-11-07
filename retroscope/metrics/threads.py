@@ -23,42 +23,64 @@ from retroscope.records import ThreadSummary
 _DEEP_THREAD_DEPTH = 4  # deep_thread when max_thread_depth exceeds this (§2i default)
 
 
-def analyze(record, config) -> ThreadSummary:
-    load_config(config)
-    author_id = record.metadata.author.id
-    comments = record.comments
-    by_id = {c.id: c for c in comments}
+def _is_root(c, by_id):
+    """A root has no parent, or a parent missing from the record."""
+    return c.parent_id is None or c.parent_id not in by_id
 
-    def is_root(c):
-        return c.parent_id is None or c.parent_id not in by_id
 
+def _children(comments, by_id):
     children = {c.id: [] for c in comments}
     for c in comments:
-        if not is_root(c):
+        if not _is_root(c, by_id):
             children[c.parent_id].append(c)
+    return children
 
-    roots = [c for c in comments if is_root(c)]
-    thread_count = len(roots)
 
-    # ── structural depth: node depth, root = 1, bots included ────────────────
-    def depth(cid):
-        kids = children.get(cid, [])
-        return 1 + max((depth(k.id) for k in kids), default=0)
-
-    max_thread_depth = max((depth(r.id) for r in roots), default=0)
-
-    # ── per-thread human turns → gaps + reviewer re-engagement ───────────────
-    gaps = []
-    re_engagement = 0
+def threads(record) -> list[list]:
+    """Each thread (a root and all its descendants) as a list of its comments in
+    time order; ties keep tree order (root, then depth-first). Threads follow
+    their roots' order in the record; bot and dead comments are included."""
+    comments = record.comments
+    by_id = {c.id: c for c in comments}
+    children = _children(comments, by_id)
 
     def collect(cid, acc):
         acc.append(by_id[cid])
         for k in children.get(cid, []):
             collect(k.id, acc)
 
-    for r in roots:
-        nodes = []
-        collect(r.id, nodes)
+    out = []
+    for r in comments:
+        if _is_root(r, by_id):
+            nodes = []
+            collect(r.id, nodes)
+            out.append(sorted(nodes, key=lambda c: timeutil.parse(c.created_on)))
+    return out
+
+
+def analyze(record, config) -> ThreadSummary:
+    load_config(config)
+    author_id = record.metadata.author.id
+    comments = record.comments
+    by_id = {c.id: c for c in comments}
+    children = _children(comments, by_id)
+    all_threads = threads(record)
+    thread_count = len(all_threads)
+
+    # ── structural depth: node depth, root = 1, bots included ────────────────
+    def depth(cid):
+        kids = children.get(cid, [])
+        return 1 + max((depth(k.id) for k in kids), default=0)
+
+    max_thread_depth = max(
+        (depth(c.id) for nodes in all_threads for c in nodes if _is_root(c, by_id)),
+        default=0)
+
+    # ── per-thread human turns → gaps + reviewer re-engagement ───────────────
+    gaps = []
+    re_engagement = 0
+
+    for nodes in all_threads:
         # human, live comments only — bots don't take conversational turns
         humans = sorted(
             (c for c in nodes if c.is_live and not c.is_bot),
@@ -83,7 +105,8 @@ def analyze(record, config) -> ThreadSummary:
         re_engagement += sum(max(0, n - 1) for n in reviewer_turns.values())
 
     author_context_comments = sum(
-        1 for c in comments if c.is_live and is_root(c) and c.author.id == author_id)
+        1 for c in comments
+        if c.is_live and _is_root(c, by_id) and c.author.id == author_id)
     non_author_comments = sum(
         1 for c in comments if c.is_live and not c.is_bot and c.author.id != author_id)
 
