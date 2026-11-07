@@ -282,7 +282,6 @@ def test_per_pr_metrics_on_a_narrowed_record_is_a_hard_failure():
         compute_pr_metrics(rec, cfg())
 
 
-@pytest.mark.xfail(reason="ForgeRecord since marker (§12a) not implemented", strict=True)
 def test_a_narrowed_record_carries_since():
     rec = ForgeRecord.model_validate({**neutral_record(), "since": T})
     assert rec.since == T

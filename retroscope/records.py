@@ -120,6 +120,10 @@ class ForgeRecord(_Base):
     activity: list[ActivityEvent] = Field(default_factory=list)
     diffstat: Diffstat = Field(default_factory=Diffstat)
     enrichment: dict = Field(default_factory=dict)
+    # §12a: set (ISO instant) only on a record narrowed to events at or after it;
+    # such a record never feeds per-PR metrics and is never cached as the PR's record.
+    # Left out of the dump when unset, so a whole record serializes without the key.
+    since: str | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 # ── Computed-output contract (metrics layer) ────────────────────────────────
