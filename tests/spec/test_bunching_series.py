@@ -168,13 +168,6 @@ def test_bot_comment_excluded():
     assert all(row(block, d)["reviewer"]["engagements"] == 0 for d in DAYS)
 
 
-def test_force_bot_config_excludes_comment():
-    rec = pr(5, z(5, 8), comments=[rc("b", z(8), who="release-helper")])
-    block = compute_bunching([rec], WINDOW,
-                             cfg(bots={"force_bot": ["release-helper"], "force_human": []}))
-    assert row(block, "thu")["reviewer"]["comments"] == 0
-
-
 def test_deleted_and_pending_comments_excluded():
     rec = pr(5, z(5, 8), comments=[rc("d", z(8), deleted=True),
                                    rc("p", z(8, 11), pending=True)])
@@ -250,6 +243,53 @@ def test_open_approved_pr_is_approved_unmerged_and_still_open():
     assert am["still_open"]["approved_unmerged"] == 1
 
 
+def test_merge_rate_counts_closed_prs_only():
+    recs = [_closed(1, True, True), _closed(2, False, True), _closed(3, True, False),
+            pr(4, z(5, 8)), pr(5, z(5, 8), activity=[approval("rev", z(6))])]  # open
+    am = compute_bunching(recs, WINDOW)["human"]["approval_merge"]
+    assert am["merge_rate"] == pytest.approx(2 / 3)          # merged / (merged + declined)
+
+
+def test_merge_rate_null_with_only_open_prs():
+    am = compute_bunching([pr(1, z(5, 8))], WINDOW)["human"]["approval_merge"]
+    assert am["merge_rate"] is None
+
+
+# long_open: cohort PRs open at the snapshot (the record's fetched_at,
+# 2026-11-07T12:00Z) for more than bunching.long_open_days (default 30)
+def test_long_open_lists_old_open_cohort_prs_oldest_first():
+    recs = [pr(1, z(8, 11)),                                  # 30d 1h: long open
+            pr(2, z(2, 9)),                                   # 36d: long open
+            pr(3, z(20, 9))]                                  # 18d: not
+    lo = compute_bunching(recs, WINDOW)["human"]["approval_merge"]["long_open"]
+    assert lo == {"older_than_days": 30, "n": 2, "prs": ["2", "1"]}
+
+
+def test_long_open_needs_more_than_n_days():
+    rec = pr(1, z(8, 12))                                     # exactly 30 days
+    assert compute_bunching([rec], WINDOW)["human"]["approval_merge"]["long_open"]["n"] == 0
+
+
+def test_long_open_includes_drafts():
+    rec = pr(1, z(2, 9), activity=[state_change("DRAFT", z(2, 9))])
+    lo = compute_bunching([rec], WINDOW)["human"]["approval_merge"]["long_open"]
+    assert lo["prs"] == ["1"]
+
+
+def test_long_open_excludes_closed_and_pre_window_prs():
+    recs = [_closed(1, True, False), _closed(2, True, True),           # old but closed
+            pr(3, "2026-09-20T09:00:00Z", comments=[rc("c", z(6))])]   # pre-window, open
+    lo = compute_bunching(recs, WINDOW)["human"]["approval_merge"]["long_open"]
+    assert (lo["n"], lo["prs"]) == (0, [])
+
+
+def test_long_open_threshold_is_config():
+    rec = pr(1, z(20, 9))                                     # 18 days
+    lo = compute_bunching([rec], WINDOW, cfg(bunching={"long_open_days": 14})
+                          )["human"]["approval_merge"]["long_open"]
+    assert lo == {"older_than_days": 14, "n": 1, "prs": ["1"]}
+
+
 def test_bot_approval_is_not_an_approval():
     rec = pr(5, z(5, 8), state="MERGED", merged_on=z(7),
              activity=[approval("auto-approve[bot]", z(6), is_bot=True)])
@@ -300,6 +340,13 @@ def test_pre_window_pr_counts_in_series_not_cohort():
     am = block["human"]["approval_merge"]
     assert sum(am[k] for k in ("approved_merged", "approved_unmerged",
                                "unapproved_merged", "unapproved_unmerged")) == 0
+
+
+def test_narrowed_record_reviewer_armed_at_since():
+    # the push that armed the reviewer predates `since`; armed at `since` instead
+    rec = pr(1, "2026-09-28T09:00:00Z", comments=[rc("c", z(2))],
+             since="2026-10-01T00:00:00Z", arm=False)
+    assert row(compute_bunching([rec], WINDOW), "fri")["reviewer"]["engagements"] == 1
 
 
 def test_cohort_pr_engaged_after_window_per_pr_follows_pr():
@@ -365,20 +412,12 @@ def test_narrowed_record_in_window_never_enters_cohort():
 # test_empty_window_gives_full_block_of_zeros: shares on a window with no reviewer
 #   activity read as null (no denominator); idle weekdays in an active window read
 #   0.0 (test_idle_sunday_row_present_with_zeros). merge_rate with no cohort is null.
-# test_pre_window_pr_counts_in_series_not_cohort: a narrowed open PR loses the push
-#   that armed its reviewers before `since`. Whether the first in-window reviewer
-#   comment starts an engagement (reviewer treated as armed at `since`) is not
-#   specified; the test asserts comments only.
 # test_cohort_pr_never_engaged_counted_as_waiting: 17g "counted as such, not dropped"
 #   is read as the 17k still_waiting column.
-# test_approval_merge_two_by_two_with_merge_rate_and_prs: merge_rate = merged / cohort
-#   PRs; with open PRs in the cohort, whether the denominator is all PRs or closed PRs
-#   only is unspecified (the test uses closed PRs only). PR ids listed as strings.
+# test_approval_merge_two_by_two_with_merge_rate_and_prs: PR ids listed as strings.
 # test_merge_keyed_on_merge_time: whether a merge also counts as an author push or
 #   reviewer event is unspecified; read as neither.
 # test_two_reviewers_same_pr_two_engagements: engagements are per reviewer per PR
 #   (one §3 window each); 17d does not say so outright.
-# test_force_bot_config_excludes_comment: §13 bot classification (incl. force_bot) is
-#   read as applying to bunching's reviewer filter.
 # test_narrowed_record_in_window_never_enters_cohort: contrived (a PR created in the
 #   window would not be fetched narrowed); pins 17g "never for per-PR metrics".

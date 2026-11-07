@@ -3,8 +3,8 @@
 GitHub is faked at the transport (canned raw payloads, fetches counted per PR), as
 in tests/glue. The cohort comes from `run.search_pr_numbers` (the created-range
 search); the pre-window PRs active in the window come from an invented seam,
-`run.search_active_pr_numbers` (TODO: fixture pattern -- the real discovery query
-for "created before the window, active inside it" is an architecture decision).
+`run.search_active_pr_numbers` (created before the window, updated at or after its
+start; ARCHITECTURE.md B1).
 """
 
 import json
@@ -27,11 +27,11 @@ OCT = "2026-10-01..2026-10-31"
 
 
 # ── canned raw GitHub payloads ──────────────────────────────────────────────
-def _raw(number, created, merged_at=None, comments=(), reviews=()):
+def _raw(number, created, merged_at=None, comments=(), reviews=(), author="author"):
     state = "closed" if merged_at else "open"
     who = lambda login: {"login": login, "type": "User"}
     return {
-        "metadata": {"number": number, "user": who("author"), "state": state,
+        "metadata": {"number": number, "user": who(author), "state": state,
                      "merged": bool(merged_at), "created_at": created,
                      "merged_at": merged_at, "closed_at": merged_at,
                      "requested_reviewers": [], "additions": 40, "deletions": 20,
@@ -49,16 +49,16 @@ def _raw(number, created, merged_at=None, comments=(), reviews=()):
 
 PRS = {
     # cohort (created in October)
-    1: _raw(1, z(5, 8), merged_at=z(8, 14), comments=[("rev", z(6))],
-            reviews=[("rev", z(7))]),
-    2: _raw(2, z(12, 8), comments=[("rev", z(13))]),                       # open
+    1: _raw(1, z(5, 8), merged_at=z(8, 14), comments=[("alice", z(6))],
+            reviews=[("alice", z(7))]),
+    2: _raw(2, z(12, 8), comments=[("alice", z(13))]),                       # open
     # pre-window, active in October
     90: _raw(90, "2026-09-20T08:00:00Z", merged_at=z(2, 10),
-             reviews=[("rev", z(1, 9))]),
-    91: _raw(91, "2026-09-25T08:00:00Z", comments=[("rev", z(14))]),       # open
+             reviews=[("alice", z(1, 9))]),
+    91: _raw(91, "2026-09-25T08:00:00Z", comments=[("alice", z(14))]),       # open
     # created before Sep 15, active in October
     95: _raw(95, "2026-09-01T08:00:00Z", merged_at=z(9, 10),
-             reviews=[("rev", z(7, 9))]),
+             reviews=[("alice", z(7, 9))]),
 }
 
 
@@ -88,7 +88,6 @@ def home(monkeypatch, tmp_path):
 def _wire(monkeypatch, fake, cohort, pre_window):
     monkeypatch.setattr(run, "GitHubTransport", fake.transport)
     monkeypatch.setattr(run, "search_pr_numbers", lambda *a, **k: list(cohort))
-    # TODO: fixture pattern -- invented seam for the pre-window discovery query
     monkeypatch.setattr(run, "search_active_pr_numbers",
                         pre_window if callable(pre_window)
                         else (lambda *a, **k: list(pre_window)), raising=False)
@@ -217,6 +216,46 @@ def test_bitbucket_marks_follow_through_approximate():
 
 
 @xfail
+def test_bunching_with_prs_refused_before_any_fetch(monkeypatch, home, capsys):
+    fake = _FakeGitHub(PRS)
+    _wire(monkeypatch, fake, [1, 2], [90])
+    with pytest.raises(SystemExit) as exc:
+        run.main(["run", "o/r", "--prs", "1", "--bunching"])
+    assert exc.value.code == 2
+    assert "--created" in capsys.readouterr().err
+    assert fake.calls == []
+
+
+# -- bot classification happens at ingestion (§1c, §13), not in bunching --
+FORCE_BOT = '[bots]\nforce_bot = ["release-helper"]\n'
+
+
+@xfail
+def test_force_bot_reviewer_comment_excluded(monkeypatch, home):
+    (home / "conf.toml").write_text(FORCE_BOT)
+    prs = {1: _raw(1, z(5, 8), comments=[("release-helper", z(8))])}
+    _wire(monkeypatch, _FakeGitHub(prs), [1], [])
+    code, payload = _run(home, "--bunching", "--config", str(home / "conf.toml"))
+    assert code == 0
+    days = {r["day"]: r for r in payload["bunching"]["human"]["weekdays"]}
+    assert days["thu"]["reviewer"]["comments"] == 0
+
+
+@xfail
+def test_force_bot_author_makes_a_bot_pr(monkeypatch, home):
+    (home / "conf.toml").write_text(FORCE_BOT)
+    prs = {1: _raw(1, z(5, 8), author="release-helper", reviews=[("alice", z(7))])}
+    _wire(monkeypatch, _FakeGitHub(prs), [1], [])
+    code, payload = _run(home, "--bunching", "--config", str(home / "conf.toml"))
+    assert code == 0
+    b = payload["bunching"]
+    bot = {r["day"]: r for r in b["bot_prs"]["weekdays"]}
+    human = {r["day"]: r for r in b["human"]["weekdays"]}
+    assert bot["wed"]["reviewer"]["approval_events"] == 1
+    assert human["wed"]["reviewer"]["approval_events"] == 0
+
+
+@xfail
 def test_release_day_without_bunching_accepted_and_unused(monkeypatch, home):
     (home / "conf.toml").write_text('release_day = "thurs"\n')
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [])
@@ -250,7 +289,7 @@ def test_tier_three_has_no_per_reviewer_bunching(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     tier3 = _run(home, "--bunching", "--tier", "3", "--named")[1]["bunching"]
     assert tier3 == tier1
-    assert "rev" not in json.dumps(tier3)
+    assert "alice" not in json.dumps(tier3)
 
 
 @xfail
@@ -353,17 +392,8 @@ def test_rendered_two_by_two_lists_pr_numbers():
 
 
 # === SPEC GAPS ===
-# pre-window discovery: 17g/17i say "pre-window PRs active in the window" but not how
-#   they are found (GitHub search `updated:` overshoots: an update can be a label or a
-#   bot comment). The seam `run.search_active_pr_numbers` is invented.
-# test_offline_rebuild_matches_the_fetching_run: analyse must know which cached PRs
-#   are pre-window and active; whether it scans the cache by event dates or reads a
-#   list pinned by the fetching run is unspecified.
 # test_no_cache_fetches_everything_saves_nothing_same_block: "same report" read as the
 #   same bunching block; the rest of the payload carries run-specific coded ids.
-# test_pre_window_404_skipped_and_counted: 17l says "recorded in fetch_errors"; for a
-#   metadata 404 the runner skips the PR before any fetch_errors exist, so the harness
-#   asserts only the skip count and the stderr skip line is left to the runner.
 # test_rate_limit_in_pre_window_fetch_aborts_one_line_keeps_cache: the order of the
 #   cohort and pre-window fetches is not specified; the test needs PR 90 fetched
 #   before PR 91, i.e. pre-window PRs fetched in the order the search returned them.

@@ -2025,6 +2025,23 @@ PR still open at snapshot, approved
   → counted in approved_unmerged, and the cell reports how many of its PRs are
     still open                                  # open is not the same as declined
 
+cohort of 10: 6 merged, 2 declined, 2 still open
+  → merge_rate: 0.75                            # merged / (merged + declined);
+                                                  # open PRs have no outcome yet
+cohort with no closed PRs
+  → merge_rate: null
+
+cohort PRs still open at snapshot, created more than 30 days (config
+`bunching.long_open_days`) before it
+  → approval_merge.long_open: { older_than_days: 30, n: 2, prs: ["17", "23"] }
+                                                # oldest first; drafts included;
+                                                  # report content, not a warning
+PR open exactly 30 days at snapshot
+  → not in long_open                            # "more than" N days
+
+merged or declined PR, however old; pre-window PR still open
+  → not in long_open                            # cohort PRs open at snapshot only
+
 PR approved by a bot account (e.g. an auto-approve app)
   → not an approval event; the PR counts as unapproved for the 2x2
 ```
@@ -2063,9 +2080,12 @@ Weekday rhythm is a calendar question, so the weekday series (17d, 17e approval
 events and merges, 17f) count every event dated inside the window [start, end],
 whichever PR it belongs to. Per-PR measures (weekday of first reviewer engagement,
 the 17e 2x2) belong to the PR, so they use the usual creation-date cohort (§1f).
-Bunching is the first consumer of `since` (§12a): PRs opened before the window are
-fetched narrowed to events at or after `start`; events after `end` are dropped by the
-consumer. Window bounds are dates read in the project timezone (17c).
+PRs opened before the window are fetched whole and walked over their whole history
+(so an engagement armed before `start` is still one engagement); only events inside
+the window are counted. They are found by a forge search for PRs created before
+`start` and updated at or after it (an over-match only adds PRs that contribute
+nothing), or offline by scanning the raw cache. Window bounds are dates read in the
+project timezone (17c).
 
 ```
 window Oct 1 to Oct 31; PR opened Sep 28, reviewer comments Oct 2
@@ -2089,17 +2109,17 @@ comment at 2026-10-31T23:30:00Z, timezone Africa/Johannesburg (01:30 Nov 1 local
 PR opened before the window with no event inside it
   → contributes nothing                         # not an error
 
-a pre-window PR fetched with since = window start
-  → its record is narrowed: used only for the weekday series, never for per-PR
-    metrics, never saved as the PR's record (§12a)
+a narrowed record (§12a, since = window start) handed to bunching
+  → used only for the weekday series, never for per-PR metrics, never saved as
+    the PR's record; its requested reviewers are treated as armed at `since`
 ```
 
 ### 17i. Opt-in, and supplementing by rerun
 
 Bunching is opt-in: `run --bunching`. The pre-window fetch costs requests, so it never
 happens unasked. Data is kept so a later rerun only fetches what is missing: settled
-pre-window PRs are fetched whole and cached like any settled PR, and narrowed to the
-window when the report is built (§12a allows both).
+pre-window PRs are fetched whole and cached like any settled PR; only their in-window
+events are counted when the report is built.
 
 ```
 run owner/repo --from 2026-10-01 --to 2026-10-31
@@ -2126,6 +2146,9 @@ pre-window PR merged Sep 30, reviewed Sep 20 only
 
 bunching rebuilt offline from the cache (the analyse path), no network
   → same bunching block as the run that fetched it, for the same window
+
+run owner/repo --prs 17,42 --bunching
+  → refused before any fetch: bunching needs a --created window
 ```
 
 No incremental fetching of open PRs: runs are infrequent (every month or two), so
@@ -2150,6 +2173,11 @@ human leaves 6 comments over 3 rounds on a Dependabot PR
 bot-authored PR: the bot's own pushes and comments
   → excluded (bot activity); no author control row for bot PRs
 
+bot-authored PR: the bot pushes a significant change after review
+  → re-arms the reviewers (§3); never follow-through or rework_after_gap
+                                                # a bot rebases on its own schedule,
+                                                  # not in response to review
+
 bot-authored PR in the cohort
   → in the 2x2 and first-engagement measures, split out as bot-authored
                                                 # same split as the series
@@ -2163,8 +2191,8 @@ cohort with no bot-authored PRs
 Does the day a PR is opened change how long it waits for a first look? One row per
 opening weekday (opened, or marked ready, in the project timezone; cohort PRs only),
 not a 7x7 opened-by-engaged table: a weekday column loses the wait length ("opened
-Thu, seen Wed" is 6 days or 13). Wait = ready to first reviewer engagement, as §2's
-queue. Still-waiting PRs are their own column and never enter the percentiles.
+Thu, seen Wed" is 6 days or 13). Wait = ready to first reviewer engagement: §2's
+queue, so draft time is subtracted and weekends too when `exclude_weekends` is on. Still-waiting PRs are their own column and never enter the percentiles.
 Beside the rows, a flat count of first engagements by weekday.
 
 ```
@@ -2217,8 +2245,8 @@ rate limit hit during the pre-window fetch
     a rerun continues
 
 a pre-window PR returns 404
-  → skipped, recorded in fetch_errors; bunching block reports
-    pre_window_skipped: n
+  → skipped with the usual stderr skip line (no record exists, so no
+    fetch_errors entry); bunching block reports pre_window_skipped: n
 ```
 
 ### 17m. Readable report
@@ -2319,6 +2347,8 @@ author push by a non-author maintainer (§1h)
 
 weekday with no reviewer activity
   → effort fields null (not 0)                  # nothing to measure, not "zero depth"
+    except rework_after_gap, always 0 or n      # a count of author pushes, which
+                                                  # can land on a reviewer-idle day
 ```
 
 ---

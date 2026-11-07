@@ -114,7 +114,7 @@ def test_push_after_gap_is_rework_not_follow_through():
     block = compute_bunching([rec, other], WINDOW)
     assert _ft(block, "thu") == (0, 0.0)
     assert _effort(block, "tue")["rework_after_gap"] == 1
-    assert sum(_effort(block, d)["rework_after_gap"] or 0 for d in DAYS) == 1
+    assert sum(_effort(block, d)["rework_after_gap"] for d in DAYS) == 1
 
 
 def test_push_within_fourteen_days_follows_through():
@@ -122,7 +122,7 @@ def test_push_within_fourteen_days_follows_through():
              activity=[push("author", z(14, 10), lines_added=SIG)])        # 13 days
     block = compute_bunching([rec], WINDOW)
     assert _ft(block, "thu") == (1, 1.0)
-    assert all((_effort(block, d)["rework_after_gap"] or 0) == 0 for d in DAYS)
+    assert all(_effort(block, d)["rework_after_gap"] == 0 for d in DAYS)
 
 
 def test_no_rework_when_a_push_came_in_between():
@@ -162,16 +162,24 @@ def test_base_merge_is_not_follow_through():
 
 
 # ── idle weekdays ───────────────────────────────────────────────────────────
-def test_weekday_without_reviewer_activity_has_null_effort():
+def test_weekday_without_reviewer_activity_has_null_effort_but_int_rework():
     rec = pr(5, z(5, 8), comments=[rc("a", z(5, 10)), comment("b", "author", z(7))],
              activity=[push("author", z(7, 12), lines_added=SIG)])
     e = _effort(compute_bunching([rec], WINDOW), "wed")      # author-only day
     assert e == {
         "prs_touched": None, "comments_per_pr": None, "thread_depth_median": None,
         "engagements_followed_through": None, "follow_through_share": None,
-        "rework_after_gap": None, "length_median": None, "length_q1": None,
+        "rework_after_gap": 0, "length_median": None, "length_q1": None,
         "length_q3": None, "length_bands": None,
     }
+
+
+def test_rework_on_a_reviewer_idle_day_is_counted_there():
+    rec = pr(5, "2026-09-30T08:00:00Z", comments=[rc("a", z(1, 10))],   # Thu Oct 1
+             activity=[push("author", z(20, 10), lines_added=SIG)])        # Tue Oct 20
+    e = _effort(compute_bunching([rec], WINDOW), "tue")                  # no reviewer
+    assert e["rework_after_gap"] == 1
+    assert e["prs_touched"] is None and e["follow_through_share"] is None
 
 
 def test_effort_is_never_keyed_by_person():
@@ -182,10 +190,6 @@ def test_effort_is_never_keyed_by_person():
 
 
 # === SPEC GAPS ===
-# test_push_after_gap_is_rework_not_follow_through: rework_after_gap is counted on
-#   the push's day, but 17h also says a weekday with no reviewer activity has null
-#   effort fields. A rework push on a reviewer-idle day has nowhere to go; the tests
-#   give that day reviewer activity elsewhere to sidestep it.
 # test_push_within_fourteen_days_follows_through: "within 14 days" read as inclusive
 #   (<= 14 x 24h from the engagement's start, by instant, not by local date).
 # test_small_push_follows_through_same_engagement: on a day whose reviewer activity

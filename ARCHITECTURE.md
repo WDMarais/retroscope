@@ -450,7 +450,8 @@ adds the contracts for the new block, the walk extractions it needs and the run 
   the normal cached `_gather` path. Arm/engage walks run over its full history; only events
   inside the window are counted. `since.narrow`, the RawStore refusal, the
   `compute_pr_metrics` refusal and `ForgeRecord.since` are still built (§12a contract). A
-  narrowed record handed to bunching treats every requested reviewer as armed at `since`.
+  narrowed record handed to bunching treats every armable reviewer (assigned, or
+  engaging at any point, as `reaction._armable`) as armed at `since`.
 - **Discovery: search plus cache scan.** GitHub `repo:o/r is:pr created:<FROM updated:>=FROM`;
   Bitbucket `created_on < FROM AND updated_on >= FROM`. Overshoot is harmless (out-of-window
   events are ignored); the 1000-result cap raises the existing "narrow the window" ForgeError.
@@ -576,7 +577,7 @@ transports.search_active_pr_numbers (leaf) -----------------------^
 - `reviewer_arms(record, config, now=None, *, armed_from=None) -> Iterator[ReviewerArm]` -
   the §3 walk (first author push arms regardless of size; re-arm on a significant
   cumulative push; no arming in draft or at/after terminal). `armed_from` (step 6) arms every
-  requested reviewer at that instant; bunching passes `record.since`.
+  armable reviewer at that instant; bunching passes `record.since`.
 - `author_arms(record, config, now=None) -> Iterator[AuthorArm]` - the §4 walk.
 - `threads(record) -> list[list[Comment]]` - roots (missing parent = root, as `is_root`) with
   their replies in time order; `analyze` keeps returning max depth from it.

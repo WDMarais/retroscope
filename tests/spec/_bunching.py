@@ -58,10 +58,12 @@ def wait_row(block, day, section="human"):
     return rows[day]
 
 
+# reviewer-derived effort fields are null on a reviewer-idle day; rework_after_gap
+# counts author pushes, so it is always an int (17h)
 ZERO_EFFORT = {
     "prs_touched": None, "comments_per_pr": None, "thread_depth_median": None,
     "engagements_followed_through": None, "follow_through_share": None,
-    "rework_after_gap": None, "length_median": None, "length_q1": None,
+    "rework_after_gap": 0, "length_median": None, "length_q1": None,
     "length_q3": None, "length_bands": None,
 }
 
@@ -89,6 +91,7 @@ def zero_section(occ, bot=False):
                     "unapproved_merged": [], "unapproved_unmerged": []},
             "still_open": {"approved_merged": 0, "approved_unmerged": 0,
                            "unapproved_merged": 0, "unapproved_unmerged": 0},
+            "long_open": {"older_than_days": 30, "n": 0, "prs": []},
         },
         "wait_by_opening_day": [
             {"day": d, "opened": 0, "wait_p50_h": None, "wait_p90_h": None,

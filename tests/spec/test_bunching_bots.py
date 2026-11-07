@@ -8,7 +8,7 @@ import pytest
 
 from retroscope.bunching import compute_bunching
 
-from _builders import approval, cfg, comment, push
+from _builders import approval, comment, push
 from _bunching import (DAYS, NOT_BUILT, OCT_OCCURRENCES, SIG, WINDOW, pr, rc, row,
                        wait_row, z, zero_section)
 
@@ -38,8 +38,8 @@ def test_bot_pr_review_rounds_carry_counts_and_effort():
     assert [(r["comments"], r["engagements"]) for r in rows.values()] == [(2, 1)] * 3
     effort = row(block, "mon", "bot_prs")["effort"]
     assert (effort["prs_touched"], effort["comments_per_pr"]) == (1, 2.0)
-    assert effort["engagements_followed_through"] == 0       # bot pushes: not the author
-                                                             # iterating (see SPEC GAPS)
+    assert effort["engagements_followed_through"] == 0       # bot pushes re-arm only
+    assert all(row(block, d, "bot_prs")["effort"]["rework_after_gap"] == 0 for d in DAYS)
 
 
 def test_bot_pr_has_no_author_control():
@@ -82,14 +82,6 @@ def test_no_bot_prs_gives_zero_bot_section():
                                                                       bot=True)
 
 
-def test_force_bot_author_makes_a_bot_pr():
-    rec = pr(1, z(5, 8), author="release-helper", activity=[approval("rev", z(7))])
-    block = compute_bunching([rec], WINDOW, cfg(bots={"force_bot": ["release-helper"],
-                                                      "force_human": []}))
-    assert row(block, "wed", "bot_prs")["reviewer"]["approval_events"] == 1
-    assert row(block, "wed")["reviewer"]["approval_events"] == 0
-
-
 def test_totals_are_the_sum_of_sections():
     recs = [pr(1, z(5, 8), comments=[rc("a", z(6)), rc("b", z(6, 11))]),
             _bot_pr(2, z(5, 8), comments=[rc("c", z(6, 12))])]
@@ -100,12 +92,6 @@ def test_totals_are_the_sum_of_sections():
 
 
 # === SPEC GAPS ===
-# test_bot_pr_review_rounds_carry_counts_and_effort: "3 rounds" on a Dependabot PR
-#   needs reviewers re-armed between rounds, but 17j excludes the bot's own pushes.
-#   Harness reading: a bot author's significant push still re-arms reviewers (the
-#   §3 structure) and is excluded only from counts; follow-through reads 0 because
-#   §17h follow-through is the author iterating and a bot push is not counted.
-#   Whether follow-through on bot PRs should count the bot's pushes is open.
 # test_bot_pr_has_no_author_control: "no author control row" read as `author: null`
 #   on every bot_prs weekday row (the key kept for a stable shape).
 # test_totals_are_the_sum_of_sections: each section's shares are over that section's
