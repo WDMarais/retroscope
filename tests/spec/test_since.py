@@ -65,7 +65,6 @@ def _github_resources():
 
 
 # ── integration: one narrowing over a whole GitHub record ──────────────────
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_github_record_narrowed_to_events_at_or_after_t():
     whole = _github_resources()
     out = since.narrow("github", copy.deepcopy(whole), T)
@@ -82,7 +81,6 @@ def test_github_record_narrowed_to_events_at_or_after_t():
     assert [r["id"] for r in out["activity"]["workflow_runs"]] == [91]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_metadata_stays_whole_even_when_older_than_t():
     whole = _github_resources()
     out = since.narrow("github", copy.deepcopy(whole), T)
@@ -90,13 +88,11 @@ def test_metadata_stays_whole_even_when_older_than_t():
     assert out["metadata"] == whole["metadata"]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_row_dated_exactly_t_is_kept():
     out = since.narrow("github", _github_resources(), T)
     assert {"id": 3, "created_at": T, "body": "boundary"} in out["comments"]["issue_comments"]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_compared_as_instants_not_wall_clock():
     # 2026-11-02T23:00Z is 01:00 on 11-03 at +02:00: at or after T(+02:00) midnight
     res = _github_resources()
@@ -108,7 +104,6 @@ def test_compared_as_instants_not_wall_clock():
     assert [c["id"] for c in out["comments"]["review_comments"]] == [7]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_t_as_aware_datetime_equals_t_as_string():
     a = since.narrow("github", _github_resources(), T)
     b = since.narrow("github", _github_resources(),
@@ -117,7 +112,6 @@ def test_t_as_aware_datetime_equals_t_as_string():
            {k: v for k, v in b.items() if k != "since"}
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_undated_rows_are_never_dropped():
     res = _github_resources()
     res["activity"]["pr_commits"].append({"sha": "ccc", "commit": {}})   # no date at all
@@ -125,14 +119,12 @@ def test_undated_rows_are_never_dropped():
     assert "ccc" in [c["sha"] for c in out["activity"]["pr_commits"]]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_diffstat_is_whole_or_absent():
     whole = _github_resources()
     out = since.narrow("github", copy.deepcopy(whole), T)
     assert "diffstat" not in out or out["diffstat"] == whole["diffstat"]  # never filtered
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_narrowing_does_not_mutate_the_whole_payload():
     whole = _github_resources()
     before = copy.deepcopy(whole)
@@ -141,14 +133,12 @@ def test_narrowing_does_not_mutate_the_whole_payload():
 
 
 # ── refusals: T must be timezone-aware ─────────────────────────────────────
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 @pytest.mark.parametrize("naive", ["2026-11-03T00:00:00", datetime(2026, 11, 3)])
 def test_naive_t_is_refused(naive):
     with pytest.raises(ValueError, match="timezone"):
         since.narrow("github", _github_resources(), naive)
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_unparseable_t_is_refused():
     with pytest.raises(ValueError):
         since.narrow("github", _github_resources(), "last tuesday")
@@ -188,7 +178,6 @@ def _bitbucket_resources():
     }
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_bitbucket_record_narrowed_to_events_at_or_after_t():
     whole = _bitbucket_resources()
     out = since.narrow("bitbucket", copy.deepcopy(whole), T)
@@ -199,7 +188,6 @@ def test_bitbucket_record_narrowed_to_events_at_or_after_t():
     assert [c["id"] for c in out["comments"]["comments"]] == [30]
 
 
-@pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 def test_bitbucket_row_without_a_date_is_kept():
     res = _bitbucket_resources()
     res["activity"]["activity"].append({"update": {"state": "OPEN"}})    # undated
@@ -264,8 +252,6 @@ def test_bitbucket_list_of_unknown_order_is_fetched_whole_then_filtered(monkeypa
 
 
 # ── boundaries that refuse a narrowed payload ───────────────────────────────
-@pytest.mark.xfail(reason="raw cache refusal of narrowed payloads (§12a) not implemented",
-                   strict=True)
 def test_raw_cache_refuses_to_save_a_narrowed_payload(tmp_path):
     store = RawStore(tmp_path)
     narrowed = {**_github_resources(), "since": T}
@@ -274,8 +260,6 @@ def test_raw_cache_refuses_to_save_a_narrowed_payload(tmp_path):
     assert store.load("github", "o", "r", 5) is None          # nothing written
 
 
-@pytest.mark.xfail(reason="per-PR metrics refusal of narrowed records (§12a) not implemented",
-                   strict=True)
 def test_per_pr_metrics_on_a_narrowed_record_is_a_hard_failure():
     rec = ForgeRecord.model_validate({**neutral_record(), "since": T})
     with pytest.raises(ValueError, match="since"):

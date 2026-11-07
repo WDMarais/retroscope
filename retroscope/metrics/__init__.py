@@ -18,6 +18,9 @@ from retroscope.records import PRMetrics
 
 
 def compute_pr_metrics(record, config, now=None) -> PRMetrics:
+    if record.since is not None:    # §12a: a narrowed record lacks the PR's early events
+        raise ValueError(f"PR {record.metadata.id}: per-PR metrics need the whole record, "
+                         f"not one narrowed with since={record.since}")
     config = load_config(config)
     md = record.metadata
     totals = record.diffstat.totals

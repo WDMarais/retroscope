@@ -57,6 +57,10 @@ class RawStore:
         return sorted(int(p.stem) for p in folder.glob("*.json") if p.stem.isdigit())
 
     def save(self, forge, owner, repo, pr, resources, fetched_at):
+        if resources.get("since") is not None:    # §12a: never a PR's cached record
+            raise ValueError(f"{owner}/{repo}#{pr}: refusing to cache a payload narrowed "
+                             f"with since={resources['since']}; only whole payloads are "
+                             "saved")
         path = self._path(forge, owner, repo, pr)
         for d in (self.root, self.root / forge, path.parent):
             d.mkdir(mode=0o700, exist_ok=True)
