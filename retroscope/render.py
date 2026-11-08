@@ -388,6 +388,139 @@ def _warnings(data) -> str:
             f'</section>')
 
 
+_DAY_NAMES = {"mon": "Mon", "tue": "Tue", "wed": "Wed", "thu": "Thu", "fri": "Fri",
+              "sat": "Sat", "sun": "Sun"}
+_CELLS = (("approved", "Approved"), ("unapproved", "Unapproved"))
+
+
+def _num(v, fmt="{:g}") -> str:
+    return "—" if v is None else fmt.format(v)
+
+
+def _table(head, rows, cls="num") -> str:
+    """A plain table: `head` is header labels, `rows` lists of already-escaped cells
+    whose first cell is the row header; `cls` styles the data cells."""
+    th = "".join(f"<th>{h}</th>" for h in head)
+    body = "".join(f"<tr><th>{r[0]}</th>{''.join(f'<td class={cls}>{c}</td>' for c in r[1:])}"
+                   f"</tr>" for r in rows)
+    return (f'<div class="scroll"><table><thead><tr>{th}</tr></thead>'
+            f'<tbody>{body}</tbody></table></div>')
+
+
+def _bunching_header(block) -> str:
+    window = block.get("window") or {}
+    occ = window.get("weekday_occurrences") or {}
+    release = block.get("release_day")
+    release_text = (f"{_esc(_DAY_NAMES.get(release, release))} "
+                    f"({_esc(block.get('release_day_source'))})" if release
+                    else "none")
+    facts = [
+        ("Window", f"{_esc(window.get('from'))} to {_esc(window.get('to'))}"),
+        ("timezone", f"{_esc(block.get('timezone'))} ({_esc(block.get('timezone_source'))})"),
+        ("Release day", release_text),
+        ("Days in window", " ".join(f"{_DAY_NAMES[d]} {_esc(occ.get(d, 0))}"
+                                    for d in _DAY_NAMES)),
+    ]
+    if block.get("pre_window_skipped"):
+        facts.append(("Earlier PRs skipped", _esc(block["pre_window_skipped"])))
+    dl = "".join(f"<div><dt>{k}</dt><dd>{v}</dd></div>" for k, v in facts)
+    return f'<dl class="facts bunch">{dl}</dl>'
+
+
+def _bunching_reviewer(section, release, bots=False) -> str:
+    head = ["Day"] + (["R-n"] if release else []) + [
+        "Days", "Comments", "Engagements", "Sign-offs", "Merges",
+        "Share of comments", "Share of engagements",
+        "Author comments", "Author engagements", "Author pushes"]
+    rows = []
+    for r in section.get("weekdays") or []:
+        rev, author = r.get("reviewer") or {}, r.get("author")
+        rows.append(
+            [_DAY_NAMES.get(r["day"], _esc(r["day"]))]
+            + ([_esc(r.get("release_offset") or "—")] if release else [])
+            + [_esc(r.get("occurrences")), _esc(rev.get("comments")),
+               _esc(rev.get("engagements")), _esc(rev.get("approval_events")),
+               _esc(r.get("merges")), _pct(rev.get("share_of_comments")),
+               _pct(rev.get("share_of_engagements"))]
+            + ([_esc(author.get(k)) for k in ("comments", "engagements", "pushes")]
+               if author else ["—"] * 3))
+    return (f"<h3>Reviewer activity by weekday</h3><p class=\"note\">Sign-offs count "
+            f"approval events{'' if bots else '; the author columns are the control'}.</p>{_table(head, rows)}")
+
+
+def _bunching_effort(section, approximate) -> str:
+    head = ["Day", "PRs touched", "Comments per PR", "Thread depth", "Followed through",
+            "Rework after a gap", "Comment length", "Length bands"]
+    rows = []
+    for r in section.get("weekdays") or []:
+        e = r.get("effort") or {}
+        followed = e.get("engagements_followed_through")
+        length = ("—" if e.get("length_median") is None else
+                  f"{e['length_median']:g} ({_num(e.get('length_q1'))}-"
+                  f"{_num(e.get('length_q3'))})")
+        bands = e.get("length_bands")
+        rows.append([
+            _DAY_NAMES.get(r["day"], _esc(r["day"])), _num(e.get("prs_touched")),
+            _num(e.get("comments_per_pr"), "{:.1f}"), _num(e.get("thread_depth_median")),
+            "—" if followed is None else f"{followed:g} ({_pct(e.get('follow_through_share'))})",
+            _num(e.get("rework_after_gap")), length,
+            "—" if not bands else ", ".join(f"{_esc(b)} {_pct(v)}" for b, v in bands.items())])
+    note = (' <span class="badge">approximate: follow-through and rework read from '
+            'commit changes</span>' if approximate else "")
+    return f"<h3>Effort by weekday{note}</h3>{_table(head, rows)}"
+
+
+def _bunching_wait(section) -> str:
+    head = ["Opened on", "PRs", "Wait p50", "Wait p90", "Seen within 1d",
+            "Seen within 3d", "Still waiting"]
+    rows = [[_DAY_NAMES.get(r["day"], _esc(r["day"])), _esc(r.get("opened")),
+             _hours(r.get("wait_p50_h")), _hours(r.get("wait_p90_h")),
+             _pct(r.get("seen_within_1d")), _pct(r.get("seen_within_3d")),
+             _num(r.get("still_waiting"))]
+            for r in section.get("wait_by_opening_day") or []]
+    return f"<h3>Wait by opening weekday</h3>{_table(head, rows)}"
+
+
+def _bunching_approval(section) -> str:
+    am = section.get("approval_merge") or {}
+    prs, still = am.get("prs") or {}, am.get("still_open") or {}
+
+    def cell(key):
+        nums = ", ".join(f"#{_esc(n)}" for n in prs.get(key) or [])
+        open_n = still.get(key) or 0
+        return (f"{_esc(am.get(key, 0))}"
+                + (f' <span class="sub">{open_n} still open</span>' if open_n else "")
+                + (f'<div class="sub">{nums}</div>' if nums else ""))
+
+    rows = [[label, cell(f"{a}_merged"), cell(f"{a}_unmerged")] for a, label in _CELLS]
+    lo = am.get("long_open") or {}
+    long_open = (f'<p class="note">Open longer than {_esc(lo.get("older_than_days"))} '
+                 f'days: {_esc(lo.get("n", 0))}'
+                 + (f' ({", ".join(f"#{_esc(n)}" for n in lo.get("prs") or [])})'
+                    if lo.get("prs") else "") + "</p>")
+    return (f"<h3>Approval x merge</h3><p class=\"note\">Merge rate: "
+            f"{_pct(am.get('merge_rate'))}</p>{_table(['', 'Merged', 'Unmerged'], rows, 'cell')}"
+            f"{long_open}")
+
+
+def _bunching_parts(section, block, bots=False) -> str:
+    return (_bunching_reviewer(section, block.get("release_day"), bots)
+            + _bunching_effort(section, block.get("follow_through_approximate"))
+            + _bunching_wait(section) + _bunching_approval(section))
+
+
+def _bunching(block) -> str:
+    """The §17m review-bunching section: header, then the human series, bot PRs last.
+    Weekday rows are always Mon..Sun."""
+    if not block:
+        return ""
+    return (f"<section><h2>Review bunching</h2>{_bunching_header(block)}"
+            f"{_bunching_parts(block.get('human') or {}, block)}</section>"
+            f"<section><h2>Bot-authored PRs</h2><p class=\"note\">The same layout over "
+            f"PRs a bot opened; there is no author control.</p>"
+            f"{_bunching_parts(block.get('bot_prs') or {}, block, bots=True)}</section>")
+
+
 _CSS = """
 :root{color-scheme:light;--page:#f9f9f7;--surface:#fcfcfb;--ink:#0b0b0b;--ink2:#52514e;
 --muted:#898781;--grid:#e1e0d9;--rule:rgba(11,11,11,.10);
@@ -432,6 +565,8 @@ line.grid{stroke:var(--grid);stroke-width:1}
 .s1{fill:var(--s1);background:var(--s1)}.s2{fill:var(--s2);background:var(--s2)}
 .s3{fill:var(--s3);background:var(--s3)}.s4{fill:var(--s4);background:var(--s4)}
 .warnings{margin:0;padding-left:18px;color:var(--ink2)}
+.facts.bunch{margin-bottom:8px}h2~h3,.scroll+h3,.note+h3{margin-top:16px}
+td.cell{vertical-align:top;min-width:12ch;max-width:48ch}
 footer{color:var(--muted);font-size:12px;padding:0 4px}
 """
 
@@ -445,7 +580,8 @@ def render_html(aggregate, manifest=None, controls="", trend=None) -> str:
     label = (manifest or {}).get("label")
     title = f"Review report — {label}" if label else "Review report"
     body = "".join((_header(data, manifest), controls, _overview(data), _latency(data), _created_trend(trend),
-                    _lenses(data, manifest), _mix(data, manifest), _trend(data), _warnings(data)))
+                    _lenses(data, manifest), _mix(data, manifest), _trend(data),
+                    _bunching(aggregate.get("bunching")), _warnings(data)))
     return (f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
             f'<title>{_esc(title)}</title><style>{_CSS}</style></head>'

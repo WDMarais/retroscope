@@ -15,8 +15,6 @@ DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 SMALL = 1
 SIG = 10
 
-NOT_BUILT = "bunching (§17) not implemented"
-
 
 def z(day, hh=10, mm=0, month=10):
     """A UTC instant in 2026 (October by default)."""

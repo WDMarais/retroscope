@@ -18,10 +18,9 @@ from retroscope.config import load_config
 from retroscope.rawstore import RawStore
 from retroscope.transports.errors import ForgeError
 
-from _bunching import NOT_BUILT, WINDOW, empty_block, pr, rc, z
+from _bunching import WINDOW, empty_block, pr, rc, z
 
 pytestmark = pytest.mark.bunching
-xfail = pytest.mark.xfail(reason=NOT_BUILT, strict=True)
 
 OCT = "2026-10-01..2026-10-31"
 
@@ -330,7 +329,6 @@ ORDER = ["Review bunching", "timezone", "Reviewer", "Effort",
          "Wait by opening weekday", "Approval", "Bot-authored"]
 
 
-@xfail
 def test_rendered_block_in_reading_order():
     text = _section_text(render.render_html({"summary": {}, "bunching": empty_block()}))
     positions = [text.find(m) for m in ORDER]
@@ -338,7 +336,6 @@ def test_rendered_block_in_reading_order():
     assert positions == sorted(positions)
 
 
-@xfail
 def test_rendered_weekdays_mon_to_sun():
     text = _section_text(render.render_html({"summary": {}, "bunching": empty_block()}))
     reviewer = text[text.find("Reviewer"):text.find("Effort")]
@@ -347,7 +344,6 @@ def test_rendered_weekdays_mon_to_sun():
     assert all(p >= 0 for p in positions) and positions == sorted(positions)
 
 
-@xfail
 def test_rendered_release_column_only_with_release_day():
     block = empty_block(release_day="thu", release_day_source="config")
     for r in block["human"]["weekdays"]:
@@ -360,7 +356,6 @@ def test_rendered_release_column_only_with_release_day():
     assert re.search(r"(?i)release[ _]day:? none", without)
 
 
-@xfail
 def test_rendered_two_by_two_lists_pr_numbers():
     block = empty_block()
     am = block["human"]["approval_merge"]
