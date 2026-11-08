@@ -1651,6 +1651,54 @@ activity pages [11-04, 11-03], [11-02, 10-28], [10-21, ...]; since 2026-11-03T00
   -> pages 1-2 requested, page 3 not; result equals the whole fetch filtered
 ```
 
+### 12b. Forge credentials file
+
+A fetching `run` finds its token in, first to last: `--token`, the environment
+(`GITHUB_TOKEN`; `BITBUCKET_TOKEN` with `BITBUCKET_EMAIL`), then
+`$RETROSCOPE_HOME/credentials.toml` (default `~/.retroscope/credentials.toml`). The file
+fills only what the environment leaves unset, for this run only.
+
+```toml
+[github]
+token = "github_pat_..."      # read-only public access is enough
+
+[bitbucket]
+token = "..."
+email = "you@example.com"     # optional: makes the token an API token (Basic auth)
+```
+
+```
+no --token, no GITHUB_TOKEN; file has [github] token
+  -> run authenticates with the file's token
+
+GITHUB_TOKEN set and file has [github] token
+  -> the environment's token                    # the file fills gaps only
+
+--token given
+  -> the file is not read                       # one token per run, from the flag
+
+file has [bitbucket] token and email, nothing in the environment; --forge bitbucket
+  -> Basic email:token, as BITBUCKET_TOKEN + BITBUCKET_EMAIL would give
+
+no file
+  -> unauthenticated, as before
+
+file readable or writable by group or others
+  -> refused before any request, exit 2: "<path> is open to other users; chmod 600 <path>"
+
+file not valid TOML, an unknown section or key, or a value that is not a string
+  -> refused before any request, exit 2, one line naming the file and the key
+
+after the run
+  -> the process environment is as it was       # nothing leaks to later code
+
+analyse, render, serve
+  -> never read the file                        # they make no requests
+
+the token
+  -> never written to output, manifest or the raw cache
+```
+
 ## 13. PR discovery (`find`)
 
 Locates PRs across repos associated with a ticket slug via branch naming convention.
