@@ -9,10 +9,10 @@ import pytest
 from retroscope.bunching import compute_bunching
 
 from _builders import approval, comment, push
-from _bunching import (DAYS, NOT_BUILT, OCT_OCCURRENCES, SIG, WINDOW, pr, rc, row,
+from _bunching import (DAYS, OCT_OCCURRENCES, SIG, WINDOW, pr, rc, row,
                        wait_row, z, zero_section)
 
-pytestmark = [pytest.mark.bunching, pytest.mark.xfail(reason=NOT_BUILT, strict=True)]
+pytestmark = pytest.mark.bunching
 
 
 def _bot_pr(pid, opened, **kw):

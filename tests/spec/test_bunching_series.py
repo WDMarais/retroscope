@@ -17,10 +17,10 @@ import pytest
 from retroscope.bunching import compute_bunching
 
 from _builders import approval, cfg, comment, push, state_change
-from _bunching import (DAYS, NOT_BUILT, SIG, SMALL, WINDOW, empty_block, pr, rc, row,
+from _bunching import (DAYS, SIG, SMALL, WINDOW, empty_block, pr, rc, row,
                        wait_row, z)
 
-pytestmark = [pytest.mark.bunching, pytest.mark.xfail(reason=NOT_BUILT, strict=True)]
+pytestmark = pytest.mark.bunching
 
 
 # ── integration: the block's whole shape ────────────────────────────────────

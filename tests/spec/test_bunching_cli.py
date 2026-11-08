@@ -206,7 +206,6 @@ def test_empty_window_block_all_zeros(monkeypatch, home):
     assert payload["bunching"] == empty_block()
 
 
-@xfail
 def test_bitbucket_marks_follow_through_approximate():
     rec = pr(1, z(5, 8), comments=[rc("a", z(5, 10))])
     # TODO: fixture pattern -- `forge=` on compute_bunching is invented; architecture

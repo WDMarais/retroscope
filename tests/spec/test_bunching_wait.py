@@ -12,9 +12,9 @@ import pytest
 from retroscope.bunching import compute_bunching
 
 from _builders import approval, cfg, comment, iso
-from _bunching import DAYS, NOT_BUILT, WINDOW, pr, rc, wait_row, z
+from _bunching import DAYS, WINDOW, pr, rc, wait_row, z
 
-pytestmark = [pytest.mark.bunching, pytest.mark.xfail(reason=NOT_BUILT, strict=True)]
+pytestmark = pytest.mark.bunching
 
 
 def _seen_after(pid, opened, hours, **kw):
