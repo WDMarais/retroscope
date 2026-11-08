@@ -74,12 +74,17 @@ def _engagements(record, who):
         key=lambda x: timeutil.parse(x[0]))
 
 
-def reviewer_arms(record, config, now=None) -> Iterator[ReviewerArm]:
+def reviewer_arms(record, config, now=None, *, armed_from=None) -> Iterator[ReviewerArm]:
     """The §3 walk: each arm of each armable reviewer, reviewers in id order, arms
     in time order. The author's first push arms regardless of size; later pushes
     re-arm only when significant on lines cumulated since the last arm; no arming
     in draft or at/after the terminal. An arm still open at the terminal has
-    engaged_at None."""
+    engaged_at None.
+
+    `armed_from` (an ISO instant) is the `since` of a narrowed record (§12a), whose
+    arming pushes may predate it: it acts as an author push of no lines at that
+    instant, ahead of any real push there, so every armable reviewer is armed at
+    it under the same draft, terminal and assigned_at rules."""
     config = load_config(config)
     md = record.metadata
     pr_total = record.diffstat.totals.lines_changed
@@ -103,15 +108,17 @@ def reviewer_arms(record, config, now=None) -> Iterator[ReviewerArm]:
         return ts
 
     # arming pushes: the author's own (§1h), not in draft, strictly before terminal
-    pushes = [e for e in record.activity
-              if is_author_push(e, md.author.id)
-              and not _in_draft(e.timestamp, draft)
-              and timeutil.parse(e.timestamp) < term_t]
+    pushes = [(e.timestamp, e.lines_added + e.lines_removed) for e in record.activity
+              if is_author_push(e, md.author.id)]
+    if armed_from is not None:
+        pushes.insert(0, (armed_from, 0))
+    pushes = [(ts, lines) for ts, lines in pushes
+              if not _in_draft(ts, draft) and timeutil.parse(ts) < term_t]
 
     for who in sorted(_armable(record)):
         # merge pushes + this reviewer's engagements; pushes sort before engagements
         # on a tie
-        timeline = [(timeutil.parse(e.timestamp), 0, "push", e) for e in pushes]
+        timeline = [(timeutil.parse(p[0]), 0, "push", p) for p in pushes]
         timeline += [(timeutil.parse(t), 1, "engage", (t, k))
                      for t, k in _engagements(record, who)]
         timeline.sort(key=lambda x: (x[0], x[1]))
@@ -122,12 +129,13 @@ def reviewer_arms(record, config, now=None) -> Iterator[ReviewerArm]:
         cum = 0
         for _t, _o, knd, obj in timeline:
             if knd == "push":
-                cum += obj.lines_added + obj.lines_removed
+                push_ts, lines = obj
+                cum += lines
                 if not armed:
                     if not ever_armed:
-                        armed, ever_armed, arm_time, cum = True, True, _arm_at(obj.timestamp, who), 0
+                        armed, ever_armed, arm_time, cum = True, True, _arm_at(push_ts, who), 0
                     elif is_significant_push(cum, pr_total):
-                        armed, arm_time, cum = True, _arm_at(obj.timestamp, who), 0
+                        armed, arm_time, cum = True, _arm_at(push_ts, who), 0
             elif armed:  # engagement disarms
                 ts, engage_kind = obj
                 yield ReviewerArm(reviewer=who, armed_at=arm_time, engaged_at=ts,
