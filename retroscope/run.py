@@ -33,7 +33,7 @@ import sys
 
 import uvicorn
 
-from retroscope import fetch, identity, render, serve, tiers
+from retroscope import credentials, fetch, identity, render, serve, tiers
 from retroscope.aggregate import aggregate
 from retroscope.backends import bitbucket, github
 from retroscope.bunching import compute_bunching
@@ -363,9 +363,10 @@ def main(argv=None):
                      help="comma-separated PR numbers, e.g. 6432,6410 (one repo only; "
                           "else give --created)")
     run.add_argument("--token", default=None,
-                     help="forge token (else $GITHUB_TOKEN / $BITBUCKET_TOKEN); raises "
-                          "the rate limit. A Bitbucket API token also needs "
-                          "$BITBUCKET_EMAIL")
+                     help="forge token (else $GITHUB_TOKEN / $BITBUCKET_TOKEN, then "
+                          "[github] / [bitbucket] token in ~/.retroscope/credentials.toml, "
+                          "chmod 600); raises the rate limit. A Bitbucket API token also "
+                          "needs $BITBUCKET_EMAIL or email in the file")
     run.add_argument("--refresh", action="store_true",
                      help="refetch every PR, including closed ones already in the raw "
                           "cache (~/.retroscope/records; open PRs are always refetched)")
@@ -438,8 +439,16 @@ def main(argv=None):
                "bunching": args.bunching}
     block = None
     if args.command == "run":
+        # §12b: the file fills what --token and the environment leave unset
         try:
-            cohort, agg, block = _run_fetch(args, pr_numbers, config, seen)
+            stored = ({} if args.token else
+                      credentials.load(_home() / credentials.FILENAME))
+        except credentials.CredentialsError as exc:
+            print(f"retroscope: {exc}", file=sys.stderr)
+            return 2
+        try:
+            with credentials.overlay(stored):
+                cohort, agg, block = _run_fetch(args, pr_numbers, config, seen)
         except ForgeError as exc:   # rate limit, auth, refused search: the user's fix
             hint = "" if args.no_cache else (
                 "; PRs fetched in full before this are cached, rerun to continue")
