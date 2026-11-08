@@ -163,9 +163,17 @@ def search_pr_numbers(owner, repo, created_from, created_to, token=None,
 
     Refuses rather than truncates: past the search cap, or when GitHub flags the
     results incomplete, a silently smaller cohort would bias every statistic."""
+    return _search_numbers(
+        owner, repo, f"created:{created_from}..{created_to}",
+        f"created {created_from}..{created_to}", token, timeout)
+
+
+def _search_numbers(owner, repo, qualifiers, described, token, timeout):
+    """Sorted unique PR numbers matching `repo:o/r is:pr <qualifiers>`, all pages.
+    Past the search cap, or with incomplete results, raises ForgeError; `described`
+    names the selection in the cap message."""
     client = GitHubTransport(owner, repo, None, token=token, timeout=timeout)
-    query = urllib.parse.quote(
-        f"repo:{owner}/{repo} is:pr created:{created_from}..{created_to}")
+    query = urllib.parse.quote(f"repo:{owner}/{repo} is:pr {qualifiers}")
     url = (f"{_API}/search/issues?q={query}&sort=created&order=asc"
            f"&per_page={_PER_PAGE}")
     numbers = []
@@ -173,9 +181,8 @@ def search_pr_numbers(owner, repo, created_from, created_to, token=None,
         body, headers = client._request(url)
         if body.get("total_count", 0) > _SEARCH_CAP:
             raise ForgeError(
-                f"{owner}/{repo}: {body['total_count']} PRs created "
-                f"{created_from}..{created_to} — over GitHub's search cap of "
-                f"{_SEARCH_CAP}; narrow the window")
+                f"{owner}/{repo}: {body['total_count']} PRs {described} — over "
+                f"GitHub's search cap of {_SEARCH_CAP}; narrow the window")
         if body.get("incomplete_results"):
             raise ForgeError(
                 f"{owner}/{repo}: GitHub returned incomplete search results "
