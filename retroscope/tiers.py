@@ -21,6 +21,11 @@ TIER_3 = frozenset({
     "by_reviewer", "by_author", "seeder_feeder", "head_to_head", "scrutiny", "prs",
 })
 
+# Blocks the runner adds beside the aggregate, not AggregateMetrics fields; kept from
+# tier 1 up. The bunching block has weekday counts and shares, no per-person keys
+# (§17l), so it is the same at every tier.
+RUN_BLOCKS = frozenset({"bunching"})
+
 TIERS = (1, 3)
 
 
@@ -35,5 +40,5 @@ def check(tier):
 def project(payload, tier):
     """The dumped aggregate `payload` cut to `tier`'s blocks; returns a new dict."""
     check(tier)
-    keep = TIER_1 | TIER_3 if tier == 3 else TIER_1
+    keep = (TIER_1 | TIER_3 if tier == 3 else TIER_1) | RUN_BLOCKS
     return {k: v for k, v in payload.items() if k in keep}

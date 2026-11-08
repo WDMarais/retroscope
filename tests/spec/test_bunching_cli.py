@@ -289,7 +289,6 @@ def test_tier_three_has_no_per_reviewer_bunching(monkeypatch, home):
     assert "alice" not in json.dumps(tier3)
 
 
-@xfail
 def test_tier_one_projection_keeps_bunching():
     payload = {"summary": {"n_prs": 0}, "bunching": empty_block()}
     assert tiers.project(payload, 1)["bunching"] == empty_block()
