@@ -34,7 +34,7 @@ def _terminal(record, now):
     return (now or md.fetched_at), "open", True
 
 
-def _first_engagement(record, author_id):
+def first_look(record, author_id):
     """Earliest non-author, non-bot live comment or review event (§2a)."""
     stamps = [c.created_on for c in record.comments
               if c.is_live and c.author.id != author_id and not c.is_bot]
@@ -73,7 +73,7 @@ def compute_buckets(record, config, now=None) -> LatencyBuckets:
                               unopened_draft=True, redraft_count=len(draft))
 
     terminal, kind, censored = _terminal(record, now)
-    first_engagement = _first_engagement(record, author_id)
+    first_engagement = first_look(record, author_id)
 
     b = LatencyBuckets(censored=censored, redraft_count=len(draft))
 
