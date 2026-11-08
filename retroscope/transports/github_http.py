@@ -21,6 +21,7 @@ paginated via the Link header up to a bounded cap.
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import urllib.error
@@ -166,6 +167,21 @@ def search_pr_numbers(owner, repo, created_from, created_to, token=None,
     return _search_numbers(
         owner, repo, f"created:{created_from}..{created_to}",
         f"created {created_from}..{created_to}", token, timeout)
+
+
+def search_active_pr_numbers(owner, repo, before, token=None,
+                             timeout=DEFAULT_TIMEOUT_SECONDS):
+    """PR numbers created before `before` (YYYY-MM-DD) and updated on or after it:
+    the pre-window PRs that may hold in-window events (§17, run --bunching).
+
+    `before` is a project-local date; the updated bound starts a day earlier so no
+    UTC offset can drop a PR updated in the window's first local hours. Overshoot is
+    harmless, since out-of-window events are not counted. Same cap and
+    incomplete-results refusals as the cohort search."""
+    since = (dt.date.fromisoformat(before) - dt.timedelta(days=1)).isoformat()
+    return _search_numbers(
+        owner, repo, f"created:<{before} updated:>={since}",
+        f"created before {before} and updated since {since}", token, timeout)
 
 
 def _search_numbers(owner, repo, qualifiers, described, token, timeout):

@@ -146,6 +146,25 @@ def search_pr_numbers(workspace, repo, created_from, created_to, token=None,
     return sorted({pr["id"] for pr in values})
 
 
+def search_active_pr_numbers(workspace, repo, before, token=None,
+                             timeout=DEFAULT_TIMEOUT_SECONDS):
+    """PR ids created before `before` (YYYY-MM-DD) and updated on or after it, in
+    every state: the pre-window PRs that may hold in-window events (§17, run
+    --bunching).
+
+    `before` is a project-local date; the updated bound starts a day earlier so no
+    UTC offset can drop a PR updated in the window's first local hours. Overshoot is
+    harmless, since out-of-window events are not counted. Refuses rather than
+    truncates, as the cohort search does."""
+    client = BitbucketTransport(workspace, repo, None, token=token, timeout=timeout)
+    since = dt.date.fromisoformat(before) - dt.timedelta(days=1)
+    states = " OR ".join(f'state = "{s}"' for s in _STATES)
+    q = (f"created_on < {before}T00:00:00 AND "
+         f"updated_on >= {since.isoformat()}T00:00:00 AND ({states})")
+    values = client._get_all(f"{client._base}/pullrequests", {"q": q}, strict=True)
+    return sorted({pr["id"] for pr in values})
+
+
 def _timed_out(url, timeout):
     """A stall is its own error type (builtin TimeoutError), distinct from the
     RuntimeError family: the runner skips a timed-out PR and continues, whereas a
