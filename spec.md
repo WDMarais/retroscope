@@ -2111,7 +2111,8 @@ PR opened before the window with no event inside it
 
 a narrowed record (§12a, since = window start) handed to bunching
   → used only for the weekday series, never for per-PR metrics, never saved as
-    the PR's record; its requested reviewers are treated as armed at `since`
+    the PR's record; its armable reviewers (assigned, or engaging at any point)
+    are treated as armed at `since`
 ```
 
 ### 17i. Opt-in, and supplementing by rerun
