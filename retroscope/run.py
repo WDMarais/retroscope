@@ -36,16 +36,21 @@ import uvicorn
 from retroscope import fetch, identity, render, serve, tiers
 from retroscope.aggregate import aggregate
 from retroscope.backends import bitbucket, github
+from retroscope.bunching import compute_bunching
 from retroscope.config import load_config
 from retroscope.configfile import load_config_files
 from retroscope.metrics import compute_pr_metrics
 from retroscope.rawstore import RawStore, is_settled
 from retroscope.transports.github_http import (DEFAULT_TIMEOUT_SECONDS, GitHubTransport,
                                                search_pr_numbers)
+from retroscope.transports.github_http import \
+    search_active_pr_numbers as search_github_active_pr_numbers
 from retroscope.transports.bitbucket_http import BitbucketTransport
 from retroscope.transports.errors import ForgeError
 from retroscope.transports.bitbucket_http import \
     search_pr_numbers as search_bitbucket_pr_numbers
+from retroscope.transports.bitbucket_http import \
+    search_active_pr_numbers as search_bitbucket_active_pr_numbers
 
 
 def _now_iso():
@@ -120,6 +125,14 @@ def _search(forge, owner, repo, created, token, timeout):
     return search(owner, repo, *created, token=token, timeout=timeout)
 
 
+def search_active_pr_numbers(forge, owner, repo, before, token, timeout):
+    """PR numbers created before the `before` date and updated since: the pre-window
+    PRs a bunching window may hold events from (§17, B1)."""
+    search = (search_bitbucket_active_pr_numbers if forge == "bitbucket"
+              else search_github_active_pr_numbers)
+    return search(owner, repo, before, token=token, timeout=timeout)
+
+
 def _flatten(record):
     """Merge fetch.get's segmented record into the flat dict a backend's to_record maps.
 
@@ -169,9 +182,11 @@ def analyse_cohort(cohort, token=None, config=None, timeout=DEFAULT_TIMEOUT_SECO
     return _analyse_resources(gathered, config, seen, forge)
 
 
-def _gather(forge, owner, repo, pr_numbers, token, config, timeout, store, refresh, now):
+def _gather(forge, owner, repo, pr_numbers, token, config, timeout, store, refresh, now,
+            skipped=None):
     """Yield (repo, pr, resources, snapshot) per PR — from the cache if settled, else
-    the network. `snapshot` is the "now" its censored clocks resolve against (§1f)."""
+    the network. `snapshot` is the "now" its censored clocks resolve against (§1f).
+    `skipped`, if given, collects (repo, pr) for each PR skipped."""
     name = f"{owner}/{repo}"
     for pr in pr_numbers:
         cached = store.load(forge, owner, repo, pr) if store else None
@@ -185,6 +200,8 @@ def _gather(forge, owner, repo, pr_numbers, token, config, timeout, store, refre
                 result = fetch.get(name, pr, config=config, transport=transport)
             except (LookupError, TimeoutError) as exc:   # metadata missing/stalled → skip
                 print(f"  {name}#{pr}: skipped ({exc})", file=sys.stderr)
+                if skipped is not None:
+                    skipped.append((name, pr))
                 continue
             for res, err in result.fetch_errors.items():  # non-core gaps: report, keep going
                 print(f"  {name}#{pr}: partial — {res} failed ({err})", file=sys.stderr)
@@ -264,14 +281,19 @@ def _analyse_resources(gathered, config, seen=None, forge="github"):
 
 def _pr_metrics(gathered, config, seen=None, forge="github"):
     """Raw forge resources → PRMetrics per PR, each against its own snapshot. No I/O."""
-    to_record = _to_record(forge)
     metrics = []
+    for record in _records(gathered, config, seen, forge):
+        metrics.append(compute_pr_metrics(record, config, now=record.metadata.fetched_at))
+    return metrics
+
+
+def _records(gathered, config, seen=None, forge="github"):
+    """Raw forge resources → ForgeRecord per PR, stamped with its snapshot. No I/O."""
+    to_record = _to_record(forge)
     for name, pr, resources, snapshot in gathered:
         if seen is not None:
             seen.append((name, pr, snapshot))
-        record = to_record(_flatten(resources), config=config, fetched_at=snapshot)
-        metrics.append(compute_pr_metrics(record, config, now=snapshot))
-    return metrics
+        yield to_record(_flatten(resources), config=config, fetched_at=snapshot)
 
 
 def _repo_arg(value):
@@ -404,15 +426,20 @@ def main(argv=None):
     except ValueError as exc:
         parser.error(f"invalid config: {exc}")
 
-    if args.bunching:
-        raise NotImplementedError("--bunching (spec §17) not implemented")
+    if args.bunching and args.prs:
+        parser.error("--bunching reads weekdays over a --created window; it cannot "
+                     "take --prs")
+    if args.bunching and not args.created:
+        parser.error("--bunching needs --created FROM..TO, the window it reads")
     seen = []
     options = {"forge": args.forge, "config_files": args.config, "created": args.created,
                "cadence_window_hours": args.cadence_window_hours,
-               "identities": "named" if args.named else "coded", "tier": args.tier}
+               "identities": "named" if args.named else "coded", "tier": args.tier,
+               "bunching": args.bunching}
+    block = None
     if args.command == "run":
         try:
-            cohort, agg = _run_fetch(args, pr_numbers, config, seen)
+            cohort, agg, block = _run_fetch(args, pr_numbers, config, seen)
         except ForgeError as exc:   # rate limit, auth, refused search: the user's fix
             hint = "" if args.no_cache else (
                 "; PRs fetched in full before this are cached, rerun to continue")
@@ -428,7 +455,11 @@ def main(argv=None):
         print(f"retroscope: {', '.join(args.repos)}: {scope}, offline", file=sys.stderr)
         agg = analyse_cached_cohort(cohort, config=config, seen=seen,
                                     created=args.created, forge=args.forge)
+        if args.bunching:
+            block = cached_bunching(args.repos, args.created, config, forge=args.forge)
     payload = agg.model_dump(mode="json")
+    if block is not None:
+        payload["bunching"] = block
     if not args.named:          # §14a: one projection for stdout, --out and --save alike
         payload = identity.code_output(payload, salt=secrets.token_hex(16))
     payload = tiers.project(payload, args.tier)          # §14b: after coding, same boundary
@@ -454,7 +485,9 @@ def main(argv=None):
 
 def _run_fetch(args, pr_numbers, config, seen):
     """`run`'s network half: resolve the cohort (named PRs, or the created-range
-    search) and fetch + analyse it. Returns (cohort, aggregate)."""
+    search) and fetch + analyse it. With --bunching, also the pre-window PRs active
+    in the window, both searches before any fetch. Returns (cohort, aggregate,
+    bunching block or None)."""
     if pr_numbers is not None:
         cohort = {args.repos[0]: pr_numbers}
     else:                       # membership gate on created_on (§1f), pinned in the manifest
@@ -464,13 +497,76 @@ def _run_fetch(args, pr_numbers, config, seen):
                                    args.token, args.request_timeout)
             print(f"retroscope: {full}: {len(cohort[full])} PR(s) created "
                   f"{args.created[0]}..{args.created[1]}", file=sys.stderr)
+    pre_window = {}
+    if args.bunching:           # pre-window PRs active in the window (§17i, B1)
+        start = args.created[0]
+        for full in args.repos:
+            members = set(cohort[full])
+            found = search_active_pr_numbers(args.forge, *full.split("/", 1), start,
+                                             args.token, args.request_timeout)
+            pre_window[full] = [pr for pr in found if pr not in members]
+            print(f"retroscope: {full}: {len(pre_window[full])} pre-window PR(s) "
+                  f"active from {start}", file=sys.stderr)
     total = sum(len(v) for v in cohort.values())
     print(f"retroscope: {total} PR(s) across {len(cohort)} repo(s)", file=sys.stderr)
     store = None if args.no_cache else RawStore(_home() / "records")
-    agg = analyse_cohort(cohort, token=args.token, config=config,
-                         timeout=args.request_timeout, store=store,
-                         refresh=args.refresh, seen=seen, forge=args.forge)
-    return cohort, agg
+    if not args.bunching:
+        agg = analyse_cohort(cohort, token=args.token, config=config,
+                             timeout=args.request_timeout, store=store,
+                             refresh=args.refresh, seen=seen, forge=args.forge)
+        return cohort, agg, None
+
+    now, skipped, metrics = _now_iso(), [], []
+
+    def gather(prs_by_repo, skips=None):
+        for full, prs in prs_by_repo.items():
+            yield from _gather(args.forge, *full.split("/", 1), prs, args.token, config,
+                               args.request_timeout, store, args.refresh, now, skips)
+
+    def records():              # one pass: cohort records also feed the aggregate
+        for record in _records(gather(cohort), config, seen, args.forge):
+            metrics.append(compute_pr_metrics(record, config,
+                                              now=record.metadata.fetched_at))
+            yield record
+        yield from _records(gather(pre_window, skipped), config, forge=args.forge)
+
+    block = compute_bunching(records(), args.created, config, forge=args.forge)
+    block["pre_window_skipped"] = len(skipped)
+    return cohort, aggregate(metrics, config), block
+
+
+def cached_bunching(repos, created, config=None, store=None, forge="github"):
+    """Offline: the bunching block from the raw cache alone (§17i). Feeds the cached
+    PRs created in `created` (the cohort, as `analyse --created` reads it), then those
+    created before it whose fetch is not older than its start: an envelope fetched
+    before the window cannot hold an in-window event. A pre-window PR the forge
+    refused is simply absent here, so pre_window_skipped is 0."""
+    config = config or {}
+    store = store or RawStore(_home() / "records")
+    start = created[0]
+
+    def gathered(in_cohort):
+        for full in repos:
+            owner, repo = full.split("/", 1)
+            for pr in store.prs(forge, owner, repo):
+                env = store.load(forge, owner, repo, pr)
+                if env is None:
+                    continue
+                if in_cohort:
+                    if not _created_in(forge, env, created):
+                        continue
+                else:
+                    metadata = env["resources"].get("metadata") or {}
+                    day = (metadata.get(_CREATED_KEY[forge]) or "")[:10]
+                    if not day or day >= start or (env["fetched_at"] or "")[:10] < start:
+                        continue
+                yield full, pr, env["resources"], env["fetched_at"]
+
+    def records():
+        yield from _records(gathered(True), config, forge=forge)
+        yield from _records(gathered(False), config, forge=forge)
+
+    return compute_bunching(records(), created, config, forge=forge)
 
 
 def _render(args, parser):

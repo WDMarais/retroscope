@@ -112,7 +112,6 @@ def test_plain_run_has_no_bunching_and_no_pre_window_fetch(monkeypatch, home):
     assert set(fake.calls) == {1, 2}
 
 
-@xfail
 def test_bunching_run_adds_block_and_fetches_pre_window(monkeypatch, home):
     fake = _FakeGitHub(PRS)
     _wire(monkeypatch, fake, [1, 2], [90, 91])
@@ -127,7 +126,6 @@ def test_bunching_run_adds_block_and_fetches_pre_window(monkeypatch, home):
     assert days["fri"]["merges"] == 1                           # PR 90, Oct 2
 
 
-@xfail
 def test_plain_then_bunching_fetches_only_pre_window_and_open(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     _run(home)
@@ -137,7 +135,6 @@ def test_plain_then_bunching_fetches_only_pre_window_and_open(monkeypatch, home)
     assert set(fake.calls) == {2, 90, 91}                      # cohort PR 1 from cache
 
 
-@xfail
 def test_repeated_bunching_run_refetches_only_open_prs(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     first = _run(home, "--bunching")[1]["bunching"]
@@ -148,7 +145,6 @@ def test_repeated_bunching_run_refetches_only_open_prs(monkeypatch, home):
     assert second == first
 
 
-@xfail
 def test_settled_pre_window_pr_cached_whole(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     _run(home, "--bunching")
@@ -158,7 +154,6 @@ def test_settled_pre_window_pr_cached_whole(monkeypatch, home):
     assert env["resources"]["metadata"]["number"] == 90
 
 
-@xfail
 def test_widened_window_fetches_only_uncached(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     _run(home, "--bunching")
@@ -168,7 +163,6 @@ def test_widened_window_fetches_only_uncached(monkeypatch, home):
     assert set(fake.calls) == {2, 91, 95}
 
 
-@xfail
 def test_no_cache_fetches_everything_saves_nothing_same_block(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     cached = _run(home, "--bunching")[1]["bunching"]
@@ -181,7 +175,6 @@ def test_no_cache_fetches_everything_saves_nothing_same_block(monkeypatch, home)
     assert uncached == cached
 
 
-@xfail
 def test_offline_rebuild_matches_the_fetching_run(monkeypatch, home):
     fake = _FakeGitHub(PRS)
     _wire(monkeypatch, fake, [1], [90])                         # settled PRs only
@@ -198,7 +191,6 @@ def test_offline_rebuild_matches_the_fetching_run(monkeypatch, home):
 
 
 # ── 17l edges ───────────────────────────────────────────────────────────────
-@xfail
 def test_empty_window_block_all_zeros(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [], [])
     code, payload = _run(home, "--bunching")
@@ -214,7 +206,6 @@ def test_bitbucket_marks_follow_through_approximate():
     assert not compute_bunching([rec], WINDOW, forge="github")["follow_through_approximate"]
 
 
-@xfail
 def test_bunching_with_prs_refused_before_any_fetch(monkeypatch, home, capsys):
     fake = _FakeGitHub(PRS)
     _wire(monkeypatch, fake, [1, 2], [90])
@@ -229,7 +220,6 @@ def test_bunching_with_prs_refused_before_any_fetch(monkeypatch, home, capsys):
 FORCE_BOT = '[bots]\nforce_bot = ["release-helper"]\n'
 
 
-@xfail
 def test_force_bot_reviewer_comment_excluded(monkeypatch, home):
     (home / "conf.toml").write_text(FORCE_BOT)
     prs = {1: _raw(1, z(5, 8), comments=[("release-helper", z(8))])}
@@ -240,7 +230,6 @@ def test_force_bot_reviewer_comment_excluded(monkeypatch, home):
     assert days["thu"]["reviewer"]["comments"] == 0
 
 
-@xfail
 def test_force_bot_author_makes_a_bot_pr(monkeypatch, home):
     (home / "conf.toml").write_text(FORCE_BOT)
     prs = {1: _raw(1, z(5, 8), author="release-helper", reviews=[("alice", z(7))])}
@@ -279,7 +268,6 @@ def test_bad_bunching_config_refused_before_any_fetch(monkeypatch, home, capsys,
     assert fake.calls == []
 
 
-@xfail
 def test_tier_three_has_no_per_reviewer_bunching(monkeypatch, home):
     _wire(monkeypatch, _FakeGitHub(PRS), [1, 2], [90, 91])
     tier1 = _run(home, "--bunching")[1]["bunching"]
@@ -294,7 +282,6 @@ def test_tier_one_projection_keeps_bunching():
     assert tiers.project(payload, 1)["bunching"] == empty_block()
 
 
-@xfail
 def test_pre_window_over_search_cap_refused_before_fetching(monkeypatch, home, capsys):
     def capped(*a, **k):
         raise ForgeError("o/r: 1400 PRs active 2026-10-01..2026-10-31 created before "
@@ -308,7 +295,6 @@ def test_pre_window_over_search_cap_refused_before_fetching(monkeypatch, home, c
     assert not {90, 91} & set(fake.calls)
 
 
-@xfail
 def test_rate_limit_in_pre_window_fetch_aborts_one_line_keeps_cache(monkeypatch, home,
                                                                     capsys):
     fake = _FakeGitHub(PRS, fail={91: ForgeError("GitHub rate limit hit")})
@@ -320,7 +306,6 @@ def test_rate_limit_in_pre_window_fetch_aborts_one_line_keeps_cache(monkeypatch,
     assert RawStore(home / "records").load("github", "o", "r", 90) is not None
 
 
-@xfail
 def test_pre_window_404_skipped_and_counted(monkeypatch, home):
     fake = _FakeGitHub(PRS, fail={91: LookupError("GitHub 404 for .../pulls/91")})
     _wire(monkeypatch, fake, [1, 2], [90, 91])
