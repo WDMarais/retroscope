@@ -512,6 +512,8 @@ A **significant post-approval push** resets the review clock and opens a new app
 - **Exclude:** merges from the base branch (syncing with main/master)
 - **Include:** all other pushes (direct pushes, merges from other branches)
 - When threshold crossed: record new round start, reset cumulative counter
+- A cumulative of 0 lines never crosses: a PR whose diffstat totals 0 lines (binary or
+  rename-only) has threshold 0, which would otherwise make every push significant
 
 ```
 # Single-round PR (no significant post-approval push)
@@ -523,6 +525,12 @@ PR=200 lines, approved at T1, push of 15 lines at T2 (15 > min(10,50)=10 → tri
   → approval_rounds=[{start: opened_at, approved_at: T1},
                      {start: T2, approved_at: T3_if_present}]
   → flagged: approval_round_count=2
+
+# Zero-line PR (diffstat 0 lines, threshold 0)
+approved at T1, push of 0 lines at T2
+  → not significant: no new round, approval still standing
+approved at T1, push of 1 line at T2
+  → significant (1 >= 0): new round at T2
 
 # Cumulative trigger (drip pushes can't evade threshold)
 PR=200 lines (threshold=10), approved at T1

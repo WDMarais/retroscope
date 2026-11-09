@@ -47,6 +47,24 @@ def test_threshold_boundary_is_inclusive_cross():
     assert ar.is_significant_push(cumulative_lines=9, pr_total_lines=200) is False
 
 
+def test_threshold_zero_line_pr_needs_a_line():
+    # PR=0 lines → threshold 0; a 0-line cumulative never crosses, 1 line does
+    assert ar.is_significant_push(cumulative_lines=0, pr_total_lines=0) is False
+    assert ar.is_significant_push(cumulative_lines=1, pr_total_lines=0) is True
+
+
+def test_zero_line_push_on_zero_line_pr_opens_no_round():
+    r = ar.compute_rounds(rec(
+        merged_on=at(days=2),
+        diff=diffstat(lines_added=0, lines_removed=0),
+        comments=[comment(1, "jane", at(hours=2))],
+        activity=[approval("jane", at(hours=6)),
+                  push("j.doe", at(hours=8), lines_added=0),
+                  state_change("MERGED", at(days=2))],
+    ), cfg())
+    assert r.round_count == 1
+
+
 # ── rounds over a record ─────────────────────────────────────────────────────
 ROUND_XF = dict(reason="metrics.approval_rounds.compute_rounds not implemented", strict=True)
 
