@@ -2117,7 +2117,23 @@ PR author replies in a thread on their own PR on Wednesday
     (a reviewer comment arms the author, their next push or reply starts one)
 
 PR author pushes commits on Wednesday
-  → author control: wed pushes 1                # significant pushes, per §3
+  → author control: wed pushes 1                # every author push (§1h pusher), not
+                                                # only significant ones: live forges
+                                                # report 0 lines per push (§1h, §1i)
+
+PR author pushes 2 lines to a 400-line PR on Thursday
+  → author control: thu pushes 1                # size is not a filter here
+
+PR opened Wednesday 09:00 with the opening push (a stand-in at open, or a CI run by
+09:10); author pushes again 11:00
+  → author control: wed pushes 1                # the opening push is opening the PR,
+                                                # not iterating on it: an author push
+                                                # at or before open, and the first one
+                                                # within 10 minutes after (the §1h
+                                                # opening slack), are not counted
+
+PR author merges the base branch into their PR on Wednesday
+  → author control: wed pushes 0                # base merges are not iteration (§2b)
 
 reviewers did 30% of their commenting on Wednesday, authors 15%
   → both shares shown side by side; no warning

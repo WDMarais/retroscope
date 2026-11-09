@@ -24,7 +24,7 @@ def z(day, hh=10, mm=0, month=10):
 def pr(pid, opened, comments=(), activity=(), author="author", state="OPEN",
        merged_on=None, author_is_bot=False, since=None, ready_at=None, arm=True):
     """A ForgeRecord. `arm` adds a 1-line author push at opening, so reviewers start
-    armed (§3) without that push counting as a significant author push (17f)."""
+    armed (§3); at open, it is the opening push, not an author push (17f)."""
     acts = [push(author, opened, lines_added=SMALL, is_bot=author_is_bot)] if arm else []
     acts += list(activity)
     # readable string labels in tests; the record model wants integer ids

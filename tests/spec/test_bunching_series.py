@@ -306,12 +306,30 @@ def test_author_reply_is_an_author_engagement():
     assert (author["comments"], author["engagements"]) == (1, 1)
 
 
-def test_author_significant_push_counts_small_does_not():
+def test_every_author_push_counts_whatever_its_size():
     rec = pr(5, z(5, 8), activity=[push("author", z(7), lines_added=SIG),
-                                   push("author", z(8), lines_added=SMALL)])
+                                   push("author", z(8), lines_added=SMALL),
+                                   push("author", z(9), lines_added=0)])   # live forges
     block = compute_bunching([rec], WINDOW)
-    assert row(block, "wed")["author"]["pushes"] == 1
-    assert row(block, "thu")["author"]["pushes"] == 0
+    assert [row(block, d)["author"]["pushes"] for d in ("wed", "thu", "fri")] == [1, 1, 1]
+
+
+def test_opening_push_is_not_an_author_push():
+    # stand-in at open (the `arm` push), a run 5 minutes later, a real push at 11:00
+    rec = pr(5, z(7, 9), activity=[push("author", z(7, 9, 5), lines_added=0),
+                                   push("author", z(7, 11), lines_added=0)])
+    assert row(compute_bunching([rec], WINDOW), "wed")["author"]["pushes"] == 1
+
+
+def test_opening_run_alone_is_not_an_author_push():
+    rec = pr(5, z(7, 9), arm=False, activity=[push("author", z(7, 9, 5), lines_added=0)])
+    assert row(compute_bunching([rec], WINDOW), "wed")["author"]["pushes"] == 0
+
+
+def test_author_base_merge_and_others_pushes_not_counted():
+    rec = pr(5, z(5, 8), activity=[push("author", z(7), is_merge_from_base=True),
+                                   push("maint", z(7, 12))])
+    assert row(compute_bunching([rec], WINDOW), "wed")["author"]["pushes"] == 0
 
 
 def test_role_follows_the_pr():

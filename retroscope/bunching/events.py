@@ -15,7 +15,6 @@ from datetime import date, timedelta
 
 from retroscope import timeutil
 from retroscope.metrics.author import author_arms
-from retroscope.metrics.churn import is_significant_push
 from retroscope.metrics.latency import compute_buckets, first_look
 from retroscope.metrics.pushes import is_author_push
 from retroscope.metrics.reaction import reviewer_arms
@@ -98,19 +97,20 @@ def _follow_through(arms, pushes, days):
     return followed, rework
 
 
-def _significant_author_pushes(record):
-    """Author pushes that are significant on lines cumulated since the last
-    significant one (17f)."""
+_OPENING_SLACK = timedelta(minutes=10)   # §1h: a run this soon after open is the opening push
+
+
+def _iterating_author_pushes(record):
+    """Every author push after the opening push, whatever its size (17f). Pushes at
+    or before open, and the first one within the §1h opening slack, open the PR."""
     md = record.metadata
-    pr_total = record.diffstat.totals.lines_changed
-    out, cum = [], 0
-    for e in sorted((e for e in record.activity if is_author_push(e, md.author.id)),
-                    key=lambda e: timeutil.parse(e.timestamp)):
-        cum += e.lines_added + e.lines_removed
-        if is_significant_push(cum, pr_total):
-            out.append(e.timestamp)
-            cum = 0
-    return out
+    opened = timeutil.parse(md.created_on)
+    later = sorted((t, e.timestamp) for e in record.activity
+                   if is_author_push(e, md.author.id)
+                   and (t := timeutil.parse(e.timestamp)) > opened)
+    if later and later[0][0] <= opened + _OPENING_SLACK:
+        later = later[1:]
+    return [ts for _, ts in later]
 
 
 def pr_events(record, config, window, zone) -> PREvents:
@@ -175,7 +175,7 @@ def pr_events(record, config, window, zone) -> PREvents:
                               and (d := day_in(c.created_on))]
         ev.author_engagements = [d for a in author_arms(record, config)
                                  if a.responded_at and (d := day_in(a.responded_at))]
-        ev.author_pushes = [d for ts in _significant_author_pushes(record)
+        ev.author_pushes = [d for ts in _iterating_author_pushes(record)
                             if (d := day_in(ts))]
 
     # ── cohort facts ─────────────────────────────────────────────────────────
