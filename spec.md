@@ -2102,6 +2102,74 @@ PR approved by a bot account (e.g. an auto-approve app)
   → not an approval event; the PR counts as unapproved for the 2x2
 ```
 
+**Who merged, who closed.** A merged or declined PR in a cell is split by the actor on
+its terminal `state_change` (§1h: who merged / who closed; Bitbucket's status-change
+row, §1i). The classes, checked in this order:
+
+- `author`: the PR's own author (self-merge; author withdrew or abandoned it)
+- `bot`: an account with `is_bot` (§2h), e.g. a policy bot closing PRs
+- `unknown`: the event carries no actor id (a GitHub cache entry older than format 2)
+- `other`: any other person (a maintainer landed it, or declined it)
+
+The split is finer than §1h's `rejected_by: person | bot`, which stays as it is. No
+class is flagged: self-merge and bot closes are normal practice in many projects, and
+the split is there so a reader can tell them from review outcomes.
+
+```
+cohort of 10 unapproved merged PRs: 8 merged by their author, 2 by a maintainer
+  → approval_merge.merged_by.unapproved_merged:
+      { author: ["3", ...8 PRs], bot: [], unknown: [], other: ["5", "9"] }
+                                                # PR numbers per class, in the
+                                                  # cell's order; n is the list
+                                                  # length
+
+approved PR merged by its author after the approval
+  → merged_by.approved_merged.author             # the split applies to both
+                                                  # merged cells
+
+cohort of 168 unapproved declined PRs: 95 closed by their author, 47 by a policy
+bot, 26 by maintainers; 105 more still open
+  → approval_merge.closed_by.unapproved_unmerged:
+      { author: [..95], bot: [..47], unknown: [], other: [..26] }
+                                                # still-open PRs are in no class:
+                                                  # they have no closer yet
+                                                  # (still_open counts them)
+
+approved PR closed unmerged by a maintainer
+  → closed_by.approved_unmerged.other
+
+a bot-authored PR (e.g. renovate) closed by its own bot account as superseded
+  → closed_by.<cell>.author                      # author is checked before bot;
+                                                  # bot_prs section (17h) as usual
+
+GitHub auto-merge: a maintainer enabled it, the forge merged when checks passed
+  → the forge's reported merger, taken as given  # classed like any actor: a person
+                                                  # is author/other, a merge-queue
+                                                  # bot reported as merger is `bot`
+
+terminal state_change with no actor id (old cache entry)
+  → class unknown; nothing refetched             # a refetch upgrades the entry
+
+cohort with merged and declined PRs, closers known
+  → merge_rate unchanged: merged / (merged + declined)
+  → decided_merge_rate: merged / (merged + declined by `other`)
+                                                # author withdrawals and bot closes
+                                                  # are not review outcomes;
+                                                  # unknown closers are left out of
+                                                  # both terms and counted in
+                                                  # decided_merge_rate_unknown: n
+
+ruff Oct 2026: 321 merged, 170 declined (97 author, 47 bot, 26 other)
+  → merge_rate 321 / 491 = 0.65, decided_merge_rate 321 / (321 + 26) = 0.93
+
+cohort whose only declines are author or bot closes, and no merges
+  → decided_merge_rate: null                    # no decided outcomes
+
+report: each 2x2 cell shows its count, then its split as "author n, other n,
+bot n" (unknown only when n > 0), each class's PR numbers wrapping under it; the
+two merge rates side by side, each with its denominator
+```
+
 Later option, not MVP: checking merges against a configured pre-merge policy (for
 example "2 approvals and no unresolved comments"), see `merge-policy-check`.
 
